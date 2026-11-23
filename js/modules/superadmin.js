@@ -259,11 +259,74 @@
         } catch (e) { /* ignore */ }
     }
 
+    // Product entitlement is independent of external PMS credentials and CRM modules.
+    let editingPmsHotel = null;
+    function renderPmsProduct() {
+        $('pmsProductRows').innerHTML = tenants.map(t => {
+            const address = 'https://hotizy.com/' + encodeURIComponent(t.id) + '-pms';
+            const open = t.hotizyPms?.enabled && !t.suspended && !t.archived;
+            return `<tr><td>${esc(t.name || t.id)}</td><td><a href="${address}" target="_blank" rel="noopener">${esc(t.id)}-pms</a></td>
+                <td><span class="pill ${open ? 'pill-green' : 'pill-gray'}">${open ? 'Açık' : 'Kapalı'}</span></td>
+                <td><button class="btn-ghost" data-edit-pms="${esc(t.id)}">Düzenle</button></td></tr>`;
+        }).join('') || '<tr><td colspan="4">Kayıtlı otel yok.</td></tr>';
+    }
+
+    $('pmsProductRows').addEventListener('click', async event => {
+        const button = event.target.closest('[data-edit-pms]');
+        if (!button) return;
+        const id = button.dataset.editPms;
+        const t = tenants.find(h => h.id === id);
+        if (!t) return;
+        const editor = $('pmsProductEditor');
+        editingPmsHotel = id;
+        editor.hidden = false;
+        editor.textContent = 'Personel yükleniyor…';
+        try {
+            const snap = id === DEFAULT_TENANT ? await db.collection('systemUsers').get() :
+                await db.collection('systemUsers').where('tenantId', '==', id).get();
+            if (editingPmsHotel !== id) return;
+            const config = t.hotizyPms || {};
+            const rooms = [['classic','Klasik oda'], ['deluxe','Deluxe oda'], ['suite','Suit']];
+            const staff = snap.docs.filter(d => (d.data().tenantId || DEFAULT_TENANT) === id);
+            editor.innerHTML = `<h3>${esc(t.name || id)} · Hotizy PMS</h3><form>
+              <p><label><input type="checkbox" data-enabled ${config.enabled ? 'checked' : ''}> Otel için PMS erişimini aç</label></p>
+              <fieldset><legend>Yetkili personel</legend>${staff.map(d => `<label style="display:inline-flex;gap:6px;margin:8px"><input type="checkbox" value="${esc(d.id)}" data-user
+              ${config.users?.includes(d.id) ? 'checked' : ''}>${esc(d.data().username || d.data().email || d.id)}</label>`).join('') || 'Personel kaydı yok.'}</fieldset>
+              <fieldset><legend>Satılabilir envanter</legend><table><thead><tr><th>Oda tipi</th><th>Adet</th><th>Gecelik ₺</th></tr></thead><tbody>
+              ${rooms.map(([key,label]) => { const row = config.types?.find(r => r.id === key);
+              return `<tr><td>${label}</td><td><input required type="number" min="0" max="999" id="cap-${key}" aria-label="${label} adedi" value="${Number(row?.capacity) || 0}"></td><td><input required type="number" min="1" max="999999" id="rate-${key}" aria-label="${label} gecelik fiyat" value="${Number(row?.rate) || 1}"></td></tr>`;
+              }).join('')}</tbody></table></fieldset><p><button class="btn-primary" type="submit">Kaydet</button></p></form>`;
+            editor.scrollIntoView({block:'nearest'});
+            editor.querySelector('form').onsubmit = async e => {
+                e.preventDefault();
+                const enabled = editor.querySelector('[data-enabled]').checked;
+                const users = Array.from(editor.querySelectorAll('[data-user]:checked'), el => el.value);
+                const types = rooms.map(([key,label]) => ({id:key,label,capacity:Number($('cap-' + key).value),rate:Number($('rate-' + key).value)}));
+                if (enabled && (!users.length || !types.some(r => r.capacity))) return toast('En az bir personel ve satılabilir oda seçin.', true);
+                const submit = editor.querySelector('[type=submit]');
+                submit.disabled = true;
+                try {
+                    const ref = db.collection('tenants').doc(id);
+                    await db.runTransaction(async tx => {
+                        const current = await tx.get(ref);
+                        if ((current.data()?.hotizyPms?.revision || 0) !== (config.revision || 0))
+                            throw new Error('Kayıt değişti. Düzenle ile tekrar açın.');
+                        tx.update(ref, {hotizyPms:{enabled, users, types, revision:(config.revision || 0)+1, updatedBy:auth.currentUser.uid, updatedAt:firebase.firestore.FieldValue.serverTimestamp()}});
+                    });
+                    if (editingPmsHotel === id) editor.hidden = true;
+                    toast('Hotizy PMS ayarları kaydedildi.');
+                } catch(err) { toast(err.message, true); }
+                finally { submit.disabled = false; }
+            };
+        } catch(err) { if (editingPmsHotel === id) editor.textContent = 'Personel listesi alınamadı. Düzenle ile yeniden deneyin.'; }
+    });
+
     // ---------- render ----------
     function render() {
         renderKpis();
         renderRenewals();
         renderHotels();
+        renderPmsProduct();
         renderOrders();
         if (typeof renderTickets === 'function') renderTickets();
         if (drawerTenantId) refreshDrawerStats();
@@ -2222,7 +2285,7 @@
         const view = link.dataset.view;
         document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
         $('view-' + view).classList.add('active');
-        const titles = { overview: ['Genel Bakış', 'Platform genelinde özet'], hotels: ['Oteller', 'Tüm otelleri yönetin'], orders: ['Siparişler', 'Tanıtım sitesinden gelen ödemeler'], tickets: ['Destek', 'Otellerden gelen sorun, istek ve öneriler'], finance: ['Muhasebe', 'Gelir, KDV, abonelik ve fatura'], site: ['Site', 'Apex tanıtım sayfası görünümü'], errors: ['Hatalar', 'İstemci tarafı hata günlükleri'], stress: ['Stres', 'Dış servis durumu, kendi sağlık kontrolümüz ve izole yük testi'] };
+        const titles = { pmsAccess: ['Hotizy PMS Erişimi', 'Otel ve personel yetkileri'], overview: ['Genel Bakış', 'Platform genelinde özet'], hotels: ['Oteller', 'Tüm otelleri yönetin'], orders: ['Siparişler', 'Tanıtım sitesinden gelen ödemeler'], tickets: ['Destek', 'Otellerden gelen sorun, istek ve öneriler'], finance: ['Muhasebe', 'Gelir, KDV, abonelik ve fatura'], site: ['Site', 'Apex tanıtım sayfası görünümü'], errors: ['Hatalar', 'İstemci tarafı hata günlükleri'], stress: ['Stres', 'Dış servis durumu, kendi sağlık kontrolümüz ve izole yük testi'] };
         if (view === 'errors') loadErrors();
         if (view === 'stress') initStress(); else stopStressTimers();
         $('pageTitle').textContent = titles[view][0];

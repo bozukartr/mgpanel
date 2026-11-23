@@ -924,6 +924,7 @@ const TENANT_FIELD_COLLECTIONS = [
   // Restoran sertleştirme + kimlik migrasyonu koleksiyonları — tenant
   // silmede bunlar da temizlenmeli (bkz. restoran denetimi Z10): aksi
   // halde slug yeniden kullanıldığında hayalet masa kilitleri kalıyordu.
+  'hotizyPmsBookings', 'hotizyPmsNights',
   'restTables', 'restSessions', 'restOps', 'restAudit', 'stays', 'migrationReview',
   'webauthnCredentials', // Face ID cihaz kayıtları (tenantId taşır)
   'screenLocks'          // ortak cihaz ekran kilidi (PIN özeti)
@@ -2732,3 +2733,6 @@ exports.stressTestRun = onCall({ region: REGION, timeoutSeconds: 540, memory: '1
     cleanup: cleaned
   };
 });
+
+const hotizyPms = require('./hotizy-pms');
+exports.hotizyPmsDesk = onCall({ region: REGION }, request => hotizyPms.desk(db, request, HttpsError, admin.firestore.FieldValue));

@@ -66,6 +66,10 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 21h18M5 21V7l8-4v18M19 21V11l-6-4"/><path d="M9 9v.01M9 12v.01M9 15v.01M9 18v.01"/></svg>
                 Oteller
             </button>
+            <button class="sb-link" data-view="pmsAccess">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+                Hotizy PMS Erişimi
+            </button>
             <button class="sb-link" data-view="orders">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
                 Siparişler
@@ -137,6 +141,12 @@
                 </div>
             </section>
 
+            <section class="view" id="view-pmsAccess">
+                <div class="card"><div class="card-head"><div><h3>PMS ürün erişimi</h3><div class="sub">Otelin PMS girişini, personel yetkilerini ve başlangıç envanterini yönetin.</div></div></div>
+                  <div class="table-wrap"><table><thead><tr><th>Otel</th><th>PMS adresi</th><th>Erişim</th><th>İşlem</th></tr></thead><tbody id="pmsProductRows"></tbody></table></div>
+                </div>
+                <div class="card" id="pmsProductEditor" hidden style="padding:24px"></div>
+            </section>
             <!-- HOTELS -->
             <section class="view" id="view-hotels">
                 <div class="card">
@@ -738,7 +748,7 @@
             <button class="btn-ghost" id="dEdit">Düzenle</button>
             <button class="btn-ghost" id="dSubBtn">Abonelik</button>
             <button class="btn-ghost" id="dPkgBtn">Paket</button>
-            <button class="btn-ghost" id="dPmsBtn">PMS</button>
+            <button class="btn-ghost" id="dPmsBtn">Harici PMS</button>
             <button class="btn-ghost" id="dToggle">Askıya Al</button>
             <button class="btn-ghost btn-danger-ghost" id="dDelete">Sil</button>
         </div>
@@ -1014,7 +1024,7 @@
 <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-functions.js" crossorigin="anonymous"></script>
 <script src="js/core/firebase-config.js"></script>
 <script src="js/core/monitor.js"></script>
-<script src="js/modules/superadmin.js?v=20261111c"></script>
+<script src="js/modules/superadmin.js?v=20261123pms1"></script>
 <script src="js/utils/modal-guard.js"></script>
 </body>
 </html>

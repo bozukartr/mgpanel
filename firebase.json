@@ -11,6 +11,7 @@
     "public": ".",
     "cleanUrls": true,
     "rewrites": [
+      { "source": "/*-pms", "destination": "/pms/index.html" },
       { "source": "/api/mint-guest-claim", "function": { "functionId": "mintGuestClaim", "region": "us-central1" } }
     ],
     "ignore": [
