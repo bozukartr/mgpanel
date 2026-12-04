@@ -770,7 +770,51 @@ document.addEventListener('DOMContentLoaded', () => {
         return date.toISOString().slice(0, 10);
     }
 
-    function updateDates() {
+    function manualDate(raw, current, birthday) {
+        if (/^\d{4}-\d\d-\d\d$/.test(raw)) return raw;
+        const parts = raw.match(/^(\d{1,2})(?:[./-](\d{1,2})(?:[./-](\d{4}))?)?$/)
+            || raw.match(/^(\d\d)(\d\d)(\d{4})$/);
+        if (!parts || (birthday && !parts[3])) return '';
+        const [year, month] = current.split('-');
+        return [parts[3] || year, (parts[2] || month).padStart(2, '0'), parts[1].padStart(2, '0')].join('-');
+    }
+
+    const dateEditors = ['CheckIn', 'CheckOut', 'BirthDate'].map(name => {
+        const calendar = field(name);
+        const birthday = name === 'BirthDate';
+        const box = document.createElement('span');
+        box.className = 'date-editor';
+        const entry = document.createElement('input');
+        entry.type = 'text';
+        entry.placeholder = birthday ? 'GG.AA.YYYY' : 'Gün veya GG.AA.YYYY';
+        entry.title = birthday ? 'Tam doğum tarihi' : 'Örneğin 17 bu ayın 17. gününü seçer';
+        calendar.setAttribute('aria-label', calendar.parentElement.firstChild.textContent.trim() + ' takvimi');
+        calendar.before(box);
+        box.append(entry, calendar);
+        box.insertAdjacentHTML('beforeend', '<svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18"/></svg>');
+        function display() {
+            entry.value = calendar.value.split('-').reverse().join('.');
+        }
+        entry.addEventListener('focus', () => entry.select());
+        entry.addEventListener('input', () => {
+            const raw = entry.value.trim();
+            // Native date inputs reject impossible dates, including non-leap February 29.
+            calendar.value = manualDate(raw, today(), birthday);
+            entry.setCustomValidity(raw && !calendar.value ? 'Geçerli bir tarih girin (GG.AA.YYYY).' : '');
+        });
+        entry.addEventListener('blur', () => {
+            if (calendar.value) display();
+        });
+        return { entry, calendar, display };
+    });
+
+    function updateDates(...sources) {
+        for (const { entry, calendar, display } of dateEditors) {
+            if (!sources.length || sources.includes(calendar)) {
+                entry.setCustomValidity('');
+                display();
+            }
+        }
         const start = field('CheckIn').value;
         const end = field('CheckOut').value;
         field('CheckOut').min = start ? addDays(start, 1) : '';
@@ -787,9 +831,9 @@ document.addEventListener('DOMContentLoaded', () => {
         field('RoomRequired').hidden = !field('Room').required;
     }
 
-    form.addEventListener('input', () => {
+    form.addEventListener('input', event => {
         field('Error').textContent = '';
-        updateDates();
+        updateDates(event.target);
     });
     form.addEventListener('invalid', event => {
         if (field('More').contains(event.target)) field('More').open = true;
@@ -799,12 +843,12 @@ document.addEventListener('DOMContentLoaded', () => {
             try { input.showPicker?.(); } catch (_) { /* Native calendar control remains available. */ }
         });
     });
-    field('Today').onclick = () => { field('CheckIn').value = today(); updateDates(); };
+    field('Today').onclick = () => { field('CheckIn').value = today(); updateDates(field('CheckIn')); };
     form.querySelectorAll('[data-nights]').forEach(button => {
         button.onclick = () => {
             if (!field('CheckIn').value) field('CheckIn').value = today();
             field('CheckOut').value = addDays(field('CheckIn').value, Number(button.dataset.nights));
-            updateDates();
+            updateDates(field('CheckIn'), field('CheckOut'));
         };
     });
 
@@ -957,7 +1001,7 @@ document.addEventListener('DOMContentLoaded', () => {
     form.addEventListener('submit', async event => {
         event.preventDefault();
         if (saving) return;
-        updateDates();
+        updateDates(form);
         if (!form.reportValidity()) return;
         const name = field('Name').value.trim();
         const entered = field('Room').value.trim();

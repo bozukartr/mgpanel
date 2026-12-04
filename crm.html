@@ -21,6 +21,16 @@
     <link rel="stylesheet" href="css/dark/mobile-sheet.dark.css?v=20261112i">
     <link rel="stylesheet" href="css/dark/embed.dark.css?v=20261112i">
     <link rel="stylesheet" href="css/dark/realtime.dark.css?v=20261112i">
+    <style>
+        .date-editor { position: relative; display: block; min-width: 0; }
+        #guestForm .date-editor input[type=text] { width: 100%; padding-right: 44px; box-sizing: border-box; }
+        #guestForm .date-editor input[type=date] {
+            position: absolute; right: 0; bottom: 0; width: 42px; min-width: 0;
+            height: 100%; margin: 0; padding: 0; opacity: 0; cursor: pointer;
+        }
+        .date-editor svg { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); pointer-events: none; }
+        .date-editor input:focus-visible + svg { outline: 2px solid currentColor; outline-offset: 4px; }
+    </style>
 </head>
 <body>
     <div class="crm-container">
@@ -191,7 +201,7 @@
     <script src="js/core/pwa.js"></script>
     <script src="js/modules/pms.js?v=20261204b"></script>
     <script src="js/modules/crm-rooms.js?v=20261204d"></script>
-    <script src="js/modules/crm.js?v=20261204d"></script>
+    <script src="js/modules/crm.js?v=20261205a"></script>
     <script src="js/modules/room-access.js"></script>
     <script src="js/utils/modal-guard.js"></script>
 
