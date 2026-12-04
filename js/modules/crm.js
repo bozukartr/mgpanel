@@ -20,6 +20,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const userNameDisplay = document.getElementById('userNameDisplay');
     const loggedUsername = localStorage.getItem('hotelUsername') || 'Admin';
     const loggedRole = (localStorage.getItem('hotelRole') || '').toLowerCase();
+    let canManageRooms = false;
     let isAdminUser = loggedRole === 'admin' || loggedUsername.toLowerCase() === 'admin';
     if (userNameDisplay) userNameDisplay.textContent = loggedUsername;
 
@@ -32,11 +33,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 const data = doc.data();
                 if (data.role) localStorage.setItem('hotelRole', data.role);
                 const role = (data.role || '').toLowerCase();
+                canManageRooms = role === 'admin' || role === 'manager';
                 const uname = (data.username || '').toLowerCase();
                 if (role === 'admin' || uname === 'admin') isAdminUser = true;
             }
         } catch (e) { console.error('Auth check failed', e); }
 
+        watchDirectory();
         if (isAdminUser) {
             const adminLink = document.getElementById('adminLink');
             if (adminLink) adminLink.style.display = 'inline-block';
@@ -52,7 +55,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let guestLogs = [];
     let reservations = [];
     let currentGuestId = null;
-    let filterStatus = 'arrival';
+    let filterStatus = 'in_house';
     let timelineFilter = 'all';
 
     // ── CORE FUNCTIONS ─────────────────────────────────────────
@@ -79,43 +82,80 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     // Yalnızca misafir rehberini (liste için yeterli) yükler.
-    const loadDirectory = async () => {
-        try {
-            const dirSnap = await db.collection('guestDirectory').where('tenantId', '==', TENANT_ID).get();
-            guestDirectory = dirSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+    const directoryQuery = db.collection('guestDirectory').where('tenantId', '==', TENANT_ID);
+    let stopDirectory, stopRooms;
+    const closing = new Set();
 
-            // Auto Check-Out past guests
-            const today = new Date().toISOString().split('T')[0];
-            const batch = db.batch();
-            let needsCommit = false;
-            const staysToClose = [];
-
-            guestDirectory.forEach(g => {
-                if (g.status === 'in_house' && g.checkOut && g.checkOut < today) {
-                    batch.update(db.collection('guestDirectory').doc(g.id), { status: 'checked_out' });
-                    g.status = 'checked_out'; // Update local state immediately
-                    if (g.activeStayId) staysToClose.push({ id: g.id, activeStayId: g.activeStayId });
-                    needsCommit = true;
+    async function checkOut(guest, automatic = false) {
+        const ref = db.collection('guestDirectory').doc(guest.id);
+        await db.runTransaction(async tx => {
+            const snap = await tx.get(ref);
+            const current = snap.data();
+            if (!current || current.status !== 'in_house' || current.activeStayId !== guest.activeStayId) return;
+            if (automatic && (!current.checkOut || current.checkOut >= today())) return;
+            if (current.activeStayId) {
+                const stay = db.collection('stays').doc(current.activeStayId);
+                if ((await tx.get(stay)).exists) {
+                    tx.update(stay, {
+                        status: 'checked_out', checkedOutBy: automatic ? 'auto-checkout' : loggedUsername,
+                        checkedOutAt: firebase.firestore.FieldValue.serverTimestamp()
+                    });
                 }
-            });
-
-            if (needsCommit) {
-                await batch.commit();
-                // Konaklamayı da kapat (stays tarafı — kimlik migrasyonu).
-                for (const g of staysToClose) { await GuestDirectory.closeStay(g, 'auto-checkout'); }
-                console.log("Auto-checkout executed for past guests.");
             }
+            tx.update(ref, {
+                status: 'checked_out', activeStayId: firebase.firestore.FieldValue.delete(),
+                lastUpdated: new Date().toISOString()
+            });
+        });
+    }
 
-            renderGuestList();
-            if (currentGuestId) viewGuestDetail(currentGuestId);
-        } catch (e) {
-            console.error("Data load failed", e);
-            showToast('Veriler yüklenemedi.', true);
+    function applyDirectory(snapshot) {
+        const previous = guestDirectory.find(g => g.id === currentGuestId);
+        guestDirectory = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id }));
+        for (const [id, pending] of noteTimers) {
+            const guest = guestDirectory.find(g => g.id === id);
+            if (guest) guest.notes = pending.value;
         }
-    };
-    // Geriye dönük uyum: eski çağrı adı rehberi yükler.
-    const loadAllData = loadDirectory;
+        const day = today();
+        for (const guest of guestDirectory) {
+            if (guest.status !== 'in_house' || !guest.checkOut || guest.checkOut >= day || closing.has(guest.id)) continue;
+            closing.add(guest.id);
+            checkOut(guest, true).catch(() => showToast('Otomatik çıkış kaydedilemedi.', true))
+                .finally(() => closing.delete(guest.id));
+        }
+        renderGuestList();
+        if (byId('roomPage').hidden) return;
+        const selected = guestDirectory.find(g => g.id === currentGuestId);
+        if (selected && statusKey(selected) === filterStatus) {
+            if (previous?.lastUpdated !== selected.lastUpdated) viewGuestDetail(selected.id);
+            else showRoster();
+        } else if (rooms.some(room => room.id === selectedRoom)) {
+            currentGuestId = null;
+            showRoster();
+        } else showBoard();
+    }
 
+    async function loadDirectory() {
+        applyDirectory(await directoryQuery.get());
+    }
+
+    function watchDirectory() {
+        if (stopDirectory) stopDirectory();
+        if (stopRooms) stopRooms();
+        stopDirectory = directoryQuery.onSnapshot(applyDirectory, error => {
+            console.error('CRM directory', error);
+            byId('guestList').textContent = 'Misafirler yüklenemedi. Bağlantınızı kontrol edin.';
+        });
+        stopRooms = roomsRef.onSnapshot(doc => {
+            inventory = doc.exists ? doc.data().rooms : [];
+            byId('manageRooms').hidden = !canManageRooms;
+            byId('manageRooms').innerHTML = crmIc('gear') + (inventory.length ? ' Odaları yönet' : ' Odaları tanımla');
+            renderGuestList();
+        }, error => {
+            console.error('CRM rooms', error);
+            showToast('Oda tanımları yüklenemedi.', true);
+        });
+    }
 
     const generateTags = (logs, res) => {
         const tags = [];
@@ -144,75 +184,230 @@ document.addEventListener('DOMContentLoaded', () => {
         return isNaN(d) ? '' : d.toLocaleDateString('tr-TR', { day: 'numeric', month: 'short', year: 'numeric' });
     }
 
-    const renderGuestList = () => {
-        const listEl = document.getElementById('guestList');
-        const search = document.getElementById('guestSearch').value.toLowerCase();
-        
-        const searching = search.trim() !== '';
-        let filtered = guestDirectory.filter(g => {
-            const matchesSearch = [g.name, g.room, g.phone, g.email].some(value => String(value || '').toLowerCase().includes(search));
-
-            // Global search: while typing, match across ALL statuses (bekleyen /
-            // konaklayan / çıkış yapmış) regardless of the active filter tab.
-            if (searching) return matchesSearch;
-
-            let matchesStatus = false;
-            if (filterStatus === 'arrival') {
-                matchesStatus = g.status === 'pre_arrival';
-            } else {
-                matchesStatus = g.status === filterStatus;
-            }
-            return matchesSearch && matchesStatus;
-        });
-
-        // Sort by lastUpdated or status
-        filtered.sort((a,b) => (b.lastUpdated || '').localeCompare(a.lastUpdated || ''));
-
-        // Boş liste: eskiden sol sütun bembeyaz kalıyordu — filtrede/aramada
-        // kimse yoksa bunu açıkça söyle.
-        if (!filtered.length) {
-            const emptyTxt = searching ? '“' + search.trim() + '” ile eşleşen misafir yok.'
-                : ({ arrival: 'Bekleyen (ön geliş) misafir yok.', in_house: 'Şu an konaklayan misafir yok.', checked_out: 'Çıkış yapmış misafir yok.' })[filterStatus] || 'Misafir yok.';
-            listEl.innerHTML = '<div class="crm-list-empty">' + crmIc('users') + '<span>' + esc(emptyTxt) + '</span></div>';
-            return;
-        }
-        listEl.innerHTML = filtered.map(g => {
-            const missingDates = (g.status === 'in_house' || g.status === 'pre_arrival') && (!g.checkIn || !g.checkOut);
-            const dateAlert = missingDates ? `<span style="font-size:9px; background:#ef4444; color:white; padding:2px 6px; border-radius:4px; margin-left:8px; font-weight:bold;">Tarih Eksik</span>` : '';
-            const missingBirthDate = g.status === 'in_house' && !hasBirthDate(g);
-            const birthDateAlert = missingBirthDate ? `<span style="font-size:9px; background:#f59e0b; color:white; padding:2px 6px; border-radius:4px; margin-left:8px; font-weight:bold;">QR için doğum tarihi eksik</span>` : '';
-            return `
-            <div class="guest-card ${currentGuestId === g.id ? 'active' : ''} ${missingDates ? 'missing-dates' : ''}" onclick="viewGuestDetail('${g.id}')">
-                <div class="guest-card-header">
-                    <span class="guest-card-name">${esc(g.name)}${dateAlert}${birthDateAlert}</span>
-                    <span class="guest-card-status ${g.status === 'in_house' ? 'status-in-house' : (g.status === 'pre_arrival' ? 'status-arrival' : 'status-checked-out')}">
-                        ${g.status === 'in_house' ? 'Konaklayan' : (g.status === 'pre_arrival' ? 'Bekleyen' : 'Çıkış yaptı')}
-                    </span>
-                </div>
-                <div class="guest-card-room">Oda: ${esc(g.room || '—')}</div>
-            </div>
-        `}).join('');
+    const byId = id => document.getElementById(id);
+    const roomsRef = db.collection('crmRooms').doc(TENANT_ID);
+    let inventory = [], rooms = [], selectedRoom = null;
+    let editingInventory = [], boardScroll = 0;
+    const statusKey = guest => guest.status === 'pre_arrival' ? 'arrival' : guest.status;
+    const roomTitle = room => room.name ? 'Oda ' + room.name : 'Oda atanmamış';
+    const shortDate = iso => {
+        if (!iso) return 'Tarih eksik';
+        const date = new Date(iso + 'T12:00:00');
+        return Number.isFinite(date.getTime()) ? date.toLocaleDateString('tr-TR', { day: 'numeric', month: 'short' }) : iso;
+    };
+    const missingInfo = guest => !CrmRooms.roomOf(guest) || !guest.checkIn || !guest.checkOut || !hasBirthDate(guest);
+    const avatar = guest => {
+        const parts = String(guest.name || '?').trim().split(/\s+/);
+        const initials = parts[0].slice(0, 1) + (parts.length > 1 ? parts.at(-1).slice(0, 1) : '');
+        return `<span class="person-avatar" aria-hidden="true">${esc(initials.toLocaleUpperCase('tr-TR'))}</span>`;
     };
 
-    window.viewGuestDetail = async (guestId) => {
-        currentGuestId = guestId;
+    function previewInventory() {
+        try {
+            const parsed = CrmRooms.parse(byId('roomNumbers').value);
+            byId('roomPreview').textContent = parsed.length + ' oda';
+            byId('saveRooms').disabled = false;
+            return parsed;
+        } catch (error) {
+            byId('roomPreview').textContent = error.message;
+            byId('saveRooms').disabled = true;
+            return null;
+        }
+    }
+    byId('manageRooms').onclick = () => {
+        editingInventory = inventory.slice();
+        const names = inventory.length ? inventory : rooms.map(room => room.name).filter(Boolean);
+        byId('roomNumbers').value = names.join(', ');
+        previewInventory();
+        byId('roomSetup').showModal();
+    };
+    byId('roomNumbers').oninput = previewInventory;
+    byId('cancelRooms').onclick = () => byId('roomSetup').close();
+    byId('setupForm').onsubmit = async event => {
+        event.preventDefault();
+        const names = previewInventory();
+        if (!names) return;
+        byId('saveRooms').disabled = true;
+        try {
+            await db.runTransaction(async tx => {
+                const doc = await tx.get(roomsRef);
+                const current = doc.exists ? doc.data().rooms : [];
+                if (JSON.stringify(current) !== JSON.stringify(editingInventory)) {
+                    throw new Error('Oda listesi değişti. Pencereyi kapatıp yeniden açın.');
+                }
+                tx.set(roomsRef, { rooms: names });
+            });
+            byId('roomSetup').close();
+            showToast('Oda listesi kaydedildi.');
+        } catch (error) {
+            byId('roomPreview').textContent = error.message;
+        } finally {
+            byId('saveRooms').disabled = false;
+        }
+    };
+
+    function personRow(guest, archive = false) {
+        const dates = [shortDate(guest.checkIn), shortDate(guest.checkOut)].join(' – ');
+        const room = CrmRooms.roomOf(guest);
+        const subtitle = archive ? (room ? 'Oda ' + room : 'Oda atanmamış') + ' · ' + dates : dates;
+        return `<button class="person-row" data-person="${esc(guest.id)}" aria-pressed="${guest.id === currentGuestId}">
+            ${avatar(guest)}<span class="person-copy"><strong>${esc(guest.name)}${guest.vip ? ' · VIP' : ''}</strong>
+            <small>${esc(subtitle)}</small>
+            ${guest.status === 'in_house' && !hasBirthDate(guest) ? '<small class="room-warning">QR için doğum tarihi eksik</small>' : ''}
+            </span>${crmIc('chevronRight')}</button>`;
+    }
+
+    function roomCard(room, day) {
+        const guests = room.guests;
+        const departures = guests.map(g => g.checkOut).filter(Boolean).sort();
+        const due = departures.includes(day);
+        const state = !room.name ? 'Oda gerekli' : !guests.length ? 'Boş' : due ? 'Bugün çıkış' : 'Konaklıyor';
+        const tone = !room.name || due ? 'due' : guests.length ? 'occupied' : 'vacant';
+        const next = departures.length ? (guests.length > 1 ? 'İlk çıkış · ' : 'Çıkış · ') + shortDate(departures[0]) : 'Çıkış tarihi eksik';
+        return `<button class="room-card" data-room="${esc(room.id)}">
+            <span class="room-top"><strong>${esc(room.name || 'Atamasız')}</strong><span class="room-state ${tone}">${state}</span></span>
+            <span class="room-people">${guests.slice(0, 2).map(g => `<span>${avatar(g)}<span>${esc(g.name)}</span>${g.vip ? '<b class="room-vip">VIP</b>' : ''}</span>`).join('')}
+            ${guests.length > 2 ? '<small>+' + (guests.length - 2) + ' misafir daha</small>' : ''}
+            ${!guests.length ? 'Misafir ekle' : ''}</span>
+            <span class="room-foot">${crmIc('users')}${guests.length} kişi <span>${guests.length ? esc(next) : ''}</span>${crmIc('chevronRight')}</span>
+        </button>`;
+    }
+
+    function renderGuestList() {
+        const day = today();
+        rooms = CrmRooms.group(inventory, guestDirectory);
+        const active = guestDirectory.filter(g => g.status === 'in_house');
+        const occupied = rooms.filter(r => r.name && r.guests.length).length;
+        const vacant = rooms.filter(r => !r.guests.length).length;
+        const leaving = active.filter(g => g.checkOut === day).length;
+        const live = filterStatus === 'in_house';
+        byId('boardDate').textContent = new Date().toLocaleDateString('tr-TR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Europe/Istanbul' });
+        byId('arrivalCount').textContent = guestDirectory.filter(g => g.status === 'pre_arrival').length;
+        byId('pastCount').textContent = guestDirectory.filter(g => g.status === 'checked_out').length;
+        byId('roomStats').hidden = !live;
+        byId('roomFilter').hidden = !live;
+        byId('roomStats').innerHTML = [
+            ['home', 'Dolu oda', occupied, 'occupied'], ['users', 'Konaklayan kişi', active.length, 'occupied'],
+            ['grid', 'Boş oda', inventory.length ? vacant : '—', 'vacant'], ['logout', 'Bugün çıkacak kişi', leaving, 'departure']
+        ].map(([icon, label, count, filter]) => `<button class="room-stat" data-show="${filter}"><span>${crmIc(icon)}</span><span>${label}<strong>${count}</strong></span></button>`).join('');
+        const optionList = rooms.filter(r => r.name).map(r => `<option value="${esc(r.name)}">${r.guests.length ? r.guests.length + ' kişi' : 'Boş'}</option>`).join('');
+        byId('roomOptions').innerHTML = optionList;
+        const search = CrmRooms.key(byId('guestSearch').value);
+        const matches = g => [g.name, g.room, g.phone, g.email].some(value => CrmRooms.key(value).includes(search));
+        const list = byId('guestList');
+        list.classList.toggle('archive-list', !live);
+        document.querySelectorAll('.board-tabs button').forEach(btn => {
+            const selected = btn.dataset.filter === filterStatus;
+            btn.classList.toggle('active', selected);
+            btn.setAttribute('aria-pressed', String(selected));
+        });
+        if (live) {
+            const filter = byId('roomFilter').value;
+            const visible = rooms.filter(room => {
+                if (!CrmRooms.key(room.name).includes(search) && !room.guests.some(matches)) return false;
+                if (filter === 'all') return true;
+                if (filter === 'vacant') return !room.guests.length;
+                if (filter === 'departure') return room.guests.some(g => g.checkOut === day);
+                if (filter === 'missing') return room.guests.some(missingInfo);
+                return room.guests.length > 0;
+            });
+            list.innerHTML = visible.map(room => roomCard(room, day)).join('');
+        } else {
+            const dateKey = filterStatus === 'arrival' ? 'checkIn' : 'checkOut';
+            const direction = filterStatus === 'arrival' ? 1 : -1;
+            list.innerHTML = guestDirectory.filter(g => statusKey(g) === filterStatus && matches(g))
+                .sort((a, b) => direction * String(a[dateKey] || '').localeCompare(String(b[dateKey] || '')))
+                .map(g => personRow(g, true)).join('');
+        }
+        if (!list.children.length) {
+            const empty = live && !search && !active.length && byId('roomFilter').value === 'occupied';
+            list.innerHTML = `<div class="room-empty">${crmIc(live ? 'home' : 'users')}<strong>${empty ? 'Şu anda konaklayan misafir yok' : 'Eşleşen kayıt yok'}</strong>
+                ${empty ? '<button class="room-button" data-empty-add>Misafir ekle</button>' : ''}
+                ${live && !inventory.length && !byId('manageRooms').hidden ? '<button class="room-button" data-setup>Odaları tanımla</button>' : ''}</div>`;
+        }
+    }
+
+    function showBoard() {
+        selectedRoom = null;
+        currentGuestId = null;
+        byId('roomPage').hidden = true;
+        byId('roomBoard').hidden = false;
+        byId('guestDetail').replaceChildren();
+        renderGuestList();
+        byId('workspace').scrollTop = boardScroll;
+    }
+    function showRoster() {
+        if (!byId('roomBoard').hidden) boardScroll = byId('workspace').scrollTop;
+        byId('roomBoard').hidden = true;
+        byId('roomPage').hidden = false;
+        const room = rooms.find(r => r.id === selectedRoom);
+        const panel = byId('occupants');
+        panel.hidden = !room;
+        byId('roomPage').classList.toggle('archive-profile', !room);
+        byId('backLabel').textContent = room ? 'Odalara dön' : 'Listeye dön';
+        if (room) {
+            panel.innerHTML = `<div class="roster-heading"><h2>${esc(roomTitle(room))}</h2><span>${room.guests.length} kişi</span></div>
+                ${room.guests.map(g => personRow(g)).join('')}
+                ${room.name ? '<button class="room-button primary" id="addOccupant">' + crmIc('plus') + ' Odaya misafir ekle</button>' : ''}`;
+        }
+        if (!currentGuestId) {
+            byId('guestDetail').innerHTML = '<div class="room-empty">' + crmIc('user') +
+                (room?.guests.length ? 'Profilini açmak için bir misafir seçin.' : 'Bu odada konaklayan misafir yok.') + '</div>';
+        }
+    }
+
+    byId('backToBoard').onclick = showBoard;
+    byId('roomFilter').onchange = renderGuestList;
+    byId('roomStats').onclick = event => {
+        const button = event.target.closest('[data-show]');
+        if (!button) return;
+        byId('guestSearch').value = '';
+        byId('roomFilter').value = button.dataset.show;
+        renderGuestList();
+    };
+    byId('workspace').addEventListener('click', event => {
+        const button = event.target.closest('button');
+        if (!button) return;
+        if (button.hasAttribute('data-setup')) byId('manageRooms').click();
+        if (button.hasAttribute('data-empty-add')) openAddGuest();
+        if (button.hasAttribute('data-room')) {
+            selectedRoom = button.dataset.room;
+            currentGuestId = null;
+            showRoster();
+            byId('workspace').scrollTop = 0;
+            byId('backToBoard').focus();
+        }
+        if (button.dataset.person) viewGuestDetail(button.dataset.person);
+        if (button.id === 'addOccupant') {
+            const room = rooms.find(r => r.id === selectedRoom);
+            if (!room?.name) return;
+            openGuestForm(null);
+            field('Room').value = room.name;
+            field('Title').textContent = roomTitle(room) + ' · Misafir ekle';
+            const dates = new Set(room.guests.map(g => g.checkOut || ''));
+            field('CheckIn').value = today();
+            if (dates.size === 1 && room.guests[0].checkOut > today()) field('CheckOut').value = room.guests[0].checkOut;
+            updateDates();
+        }
+    });
+
+    window.viewGuestDetail = async guestId => {
         const guest = guestDirectory.find(g => g.id === guestId);
         if (!guest) return;
+        const changedPerson = currentGuestId !== guestId;
+        if (changedPerson) timelineFilter = 'all';
+        currentGuestId = guestId;
+        selectedRoom = guest.status === 'in_house' ? CrmRooms.key(CrmRooms.roomOf(guest)) : null;
+        showRoster();
+        const detailEl = byId('guestDetail');
+        detailEl.textContent = 'Profil yükleniyor…';
+        try { await ensureGuestActivity(); }
+        catch (error) { showToast('Misafir geçmişi yüklenemedi.', true); }
+        if (currentGuestId !== guestId) return;
+        const belongs = record => CrmRooms.belongsTo(record, guest, guestDirectory);
+        const gLogs = guestLogs.filter(belongs);
+        const gRes = reservations.filter(belongs);
 
-        await ensureGuestActivity(); // detay zaman çizelgesi/etiketleri için aktiviteyi yükle
-
-        // Render Active Card
-        const cards = document.querySelectorAll('.guest-card');
-        cards.forEach(c => c.classList.remove('active'));
-        const activeCard = Array.from(cards).find(c => c.querySelector('.guest-card-name')?.textContent === guest.name);
-        if (activeCard) activeCard.classList.add('active');
-
-        const detailEl = document.getElementById('guestDetail');
-        
-        const guestNameLower = (guest.name || '').toLocaleLowerCase('tr-TR');
-        const gLogs = guestLogs.filter(l => (l.guestName || '').toLocaleLowerCase('tr-TR') === guestNameLower);
-        const gRes = reservations.filter(r => (r.guestName || '').toLocaleLowerCase('tr-TR') === guestNameLower);
-        
         const tags = generateTags(gLogs, gRes);
         if (guest.vip && !tags.includes('VIP')) tags.push('VIP');
         const facts = Object.entries(contactFields).filter(([key]) => guest[key]);
@@ -329,6 +524,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 </div>
             </div>
         `;
+        if (changedPerson && window.matchMedia('(max-width: 900px)').matches) {
+            detailEl.scrollIntoView({ block: 'start' });
+        } else if (changedPerson) byId('workspace').scrollTop = 0;
     };
 
     window.setTimelineFilter = (filter) => {
@@ -336,38 +534,31 @@ document.addEventListener('DOMContentLoaded', () => {
         if (currentGuestId) viewGuestDetail(currentGuestId);
     };
 
-    let notesTimeout;
-    window.updateGuestNotes = (guestId, val) => {
-        clearTimeout(notesTimeout);
-        notesTimeout = setTimeout(async () => {
-            try {
-                await db.collection('guestDirectory').doc(guestId).update({ notes: val });
-                const guest = guestDirectory.find(g => g.id === guestId);
-                if (guest) guest.notes = val;
-            } catch (e) { console.error("Notes save failed", e); }
-        }, 1000);
+    const noteTimers = new Map();
+    window.updateGuestNotes = (guestId, value) => {
+        clearTimeout(noteTimers.get(guestId)?.timer);
+        const guest = guestDirectory.find(g => g.id === guestId);
+        if (guest) guest.notes = value;
+        const timer = setTimeout(async () => {
+            try { await db.collection('guestDirectory').doc(guestId).update({ notes: value }); }
+            catch (error) { showToast('Personel notu kaydedilemedi.', true); }
+            finally { if (noteTimers.get(guestId)?.timer === timer) noteTimers.delete(guestId); }
+        }, 500);
+        noteTimers.set(guestId, { timer, value });
     };
 
     window.toggleStatus = async (guestId, newStatus) => {
+        const guest = guestDirectory.find(g => g.id === guestId);
+        if (!guest) return;
+        if (newStatus === 'in_house') {
+            openGuestForm(guest, true);
+            return;
+        }
+        if (!confirm(guest.name + ' için çıkış yapılsın mı?')) return;
         try {
-            await db.collection('guestDirectory').doc(guestId).update({
-                status: newStatus,
-                lastUpdated: new Date().toISOString()
-            });
-            // Konaklama (stays) tarafını tutarlı tut: checkout aktif
-            // konaklamayı kapatır; in_house'a dönüş yeni bir konaklama açar
-            // (önceki tarihçede kalır) — kimlik migrasyonu.
-            const guest = guestDirectory.find(g => g.id === guestId);
-            if (guest) {
-                if (newStatus === 'checked_out') {
-                    await GuestDirectory.closeStay(guest, loggedUsername);
-                } else if (newStatus === 'in_house') {
-                    await GuestDirectory.syncGuestStatus(guest.name, { guestId: guest.id, room: guest.room, status: 'in_house' });
-                }
-            }
-            showToast(newStatus === 'checked_out' ? 'Çıkış yapıldı.' : (newStatus === 'in_house' ? 'Giriş yapıldı.' : 'Misafir durumu güncellendi.'));
-            loadAllData();
-        } catch (e) { showToast('Güncellenemedi.', true); }
+            await checkOut(guest);
+            showToast('Misafirin çıkışı yapıldı.');
+        } catch (error) { showToast('Çıkış kaydedilemedi.', true); }
     };
 
     window.deleteGuest = async (guestId) => {
@@ -388,13 +579,7 @@ document.addEventListener('DOMContentLoaded', () => {
         try {
             await db.collection('guestDirectory').doc(guestId).delete();
             showToast(`${guestName} silindi.`);
-            currentGuestId = null;
-            document.getElementById('guestDetail').innerHTML = `
-                <div class="empty-state" style="display:flex;">
-                    <p>Select a guest to view details</p>
-                </div>
-            `;
-            loadAllData();
+            showBoard();
         } catch (e) {
             console.error("Delete failed", e);
             showToast('Silinemedi. Yetkinizi kontrol edin.', true);
@@ -458,7 +643,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         try {
             await ensureGuestActivity(); // birleştirilecek kayıtları okumak için aktivite gerekir
-            const secName = secondary.name.toLowerCase();
+
 
             // Reassign the duplicate's reservations + logs to the primary name.
             // Uzun süredir konaklayan/çok talepli bir misafirde bu ikisinin
@@ -469,10 +654,10 @@ document.addEventListener('DOMContentLoaded', () => {
             // Hem legacy isim eşleşmesi hem guestId eşleşmesi taşınır — kimlik
             // migrasyonu sonrası kayıtlar isimle değil guestId ile bağlı.
             reservations
-                .filter(r => (r.guestName && r.guestName.toLowerCase() === secName) || r.guestId === secondary.id)
+                .filter(r => CrmRooms.belongsTo(r, secondary, guestDirectory))
                 .forEach(r => ops.push(b => b.update(db.collection('reservations').doc(r.id), { guestName: primary.name, guestId: primary.id })));
             guestLogs
-                .filter(l => (l.guestName && l.guestName.toLowerCase() === secName) || l.guestId === secondary.id)
+                .filter(l => CrmRooms.belongsTo(l, secondary, guestDirectory))
                 .forEach(l => ops.push(b => b.update(db.collection('guestLogs').doc(l.id), { guestName: primary.name, guestId: primary.id })));
             // Mükerrer profilin konaklamaları da birincil misafire taşınır.
             try {
@@ -512,9 +697,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
             showToast(`"${secondary.name}" → "${primary.name}" birleştirildi.`);
             closeMergeModal();
+            filterStatus = statusKey(primary);
             currentGuestId = primary.id;
             activityLoaded = false; // isimler değişti → aktiviteyi tazele
             await loadDirectory();
+            viewGuestDetail(primary.id);
         } catch (e) {
             console.error('Merge failed', e);
             showToast('Birleştirilemedi. Yetkinizi kontrol edin.', true);
@@ -531,6 +718,9 @@ document.addEventListener('DOMContentLoaded', () => {
     function applySearch(q) {
         const el = document.getElementById('guestSearch');
         if (!el || !q) return;
+        showBoard();
+        const match = guestDirectory.find(g => [g.name, g.room].some(v => CrmRooms.key(v).includes(CrmRooms.key(q))));
+        if (match) filterStatus = statusKey(match);
         el.value = q;
         renderGuestList();
         try { el.scrollIntoView({ block: 'nearest' }); } catch (e) {}
@@ -630,7 +820,7 @@ document.addEventListener('DOMContentLoaded', () => {
         updateDates();
     }
 
-    function openGuestForm(guest) {
+    function openGuestForm(guest, checkingIn = false) {
         if (saving) return;
         editing = guest || null;
         returnFocus = document.activeElement;
@@ -644,6 +834,19 @@ document.addEventListener('DOMContentLoaded', () => {
         field('Status').disabled = guest?.status === 'checked_out';
         field('BirthDate').max = today();
         fillProfile(guest || {});
+        if (!guest && filterStatus === 'arrival') field('Status').value = 'pre_arrival';
+        if (checkingIn) {
+            field('Title').textContent = 'Misafir girişi';
+            field('Save').textContent = 'Giriş yap';
+            field('Status').disabled = true;
+            field('Status').value = 'in_house';
+            if (guest.status === 'checked_out') {
+                field('Room').value = '';
+                field('CheckOut').value = '';
+            }
+            if (!field('CheckIn').value || guest.status === 'checked_out') field('CheckIn').value = today();
+        }
+        updateDates();
         modal.style.display = 'flex';
         form.querySelector('.modal-body').scrollTop = 0;
         field('Name').focus();
@@ -699,7 +902,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const guestRef = editing ? db.collection('guestDirectory').doc(editing.id) : db.collection('guestDirectory').doc();
         const ops = [];
         if (data.status !== 'checked_out') {
-            const stayId = editing?.activeStayId;
+            const stayId = editing?.status === 'checked_out' ? null : editing?.activeStayId;
             const stayRef = stayId ? db.collection('stays').doc(stayId) : db.collection('stays').doc();
             data.activeStayId = stayRef.id;
             const stay = {
@@ -717,12 +920,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 await ensureGuestActivity();
                 for (const [collection, records] of [['guestLogs', guestLogs], ['reservations', reservations]]) {
                     for (const record of records) {
-                        const sameGuest = record.guestId ? record.guestId === editing.id
-                            : (record.guestName || '').toLocaleLowerCase('tr-TR') === editing.name.toLocaleLowerCase('tr-TR');
-                        if (!sameGuest) continue;
+                        if (!CrmRooms.belongsTo(record, editing, guestDirectory)) continue;
                         const changes = {};
                         if (renamed) changes.guestName = data.name;
-                        if (moved && (!record.stayId || record.stayId === data.activeStayId)) {
+                        if (moved && editing.status !== 'checked_out' && (!record.stayId || record.stayId === data.activeStayId)) {
                             changes.room = data.status === 'pre_arrival' ? 'Pre-Arrival' : data.room;
                         }
                         if (Object.keys(changes).length) ops.push(batch => batch.update(db.collection(collection).doc(record.id), changes));
@@ -733,7 +934,19 @@ document.addEventListener('DOMContentLoaded', () => {
             data.notes = field('Notes').value.trim();
             ops.push(batch => batch.set(guestRef, data));
         }
-        for (let i = 0; i < ops.length; i += 450) {
+        // A profile left open on a second desk must not reopen an ended stay.
+        await db.runTransaction(async tx => {
+            if (editing) {
+                const current = (await tx.get(guestRef)).data();
+                if (!current || current.activeStayId !== editing.activeStayId ||
+                    current.status !== editing.status || current.room !== editing.room ||
+                    current.lastUpdated !== editing.lastUpdated) {
+                    throw new Error('PROFILE_CHANGED');
+                }
+            }
+            ops.slice(0, 450).forEach(apply => apply(tx));
+        });
+        for (let i = 450; i < ops.length; i += 450) {
             const batch = db.batch();
             ops.slice(i, i + 450).forEach(apply => apply(batch));
             await batch.commit();
@@ -747,7 +960,12 @@ document.addEventListener('DOMContentLoaded', () => {
         updateDates();
         if (!form.reportValidity()) return;
         const name = field('Name').value.trim();
-        const room = field('Room').value.trim();
+        const entered = field('Room').value.trim();
+        if (entered.includes('/') || CrmRooms.key(entered) === 'PRE-ARRIVAL') {
+            field('Error').textContent = 'Geçerli bir oda numarası veya adı girin.';
+            return;
+        }
+        const room = rooms.find(item => item.id === CrmRooms.key(entered))?.name || entered;
         const status = field('Status').value;
         if (!name || (status === 'in_house' && !room)) {
             field('Error').textContent = !name ? 'Misafir adını girin.' : 'Oda numarasını girin.';
@@ -776,27 +994,25 @@ document.addEventListener('DOMContentLoaded', () => {
         field('Error').textContent = '';
         form.querySelector('.modal-body').inert = true;
         try {
-            if (status === 'in_house' && (room !== editing?.room || editing?.status !== status)) {
-                const snap = await db.collection('guestDirectory').where('tenantId', '==', TENANT_ID)
-                    .where('status', '==', 'in_house').get();
-                const occupant = snap.docs.find(doc => doc.id !== editing?.id &&
-                    String(doc.data().room || '').trim().toLowerCase() === room.toLowerCase());
-                if (occupant && !confirm('Oda ' + room + ' şu anda ' + occupant.data().name + ' adına kayıtlı. Devam edilsin mi?')) return;
-            }
-            currentGuestId = await saveProfile(data);
+            const savedId = await saveProfile(data);
             const message = editing ? 'Misafir güncellendi.' : 'Misafir eklendi.';
             saving = false;
             form.querySelector('.modal-body').inert = false;
             closeGuestForm();
             activityLoaded = false;
             document.getElementById('guestSearch').value = '';
-            const filter = status === 'pre_arrival' ? 'arrival' : status;
-            document.querySelector('.filter-btn[data-filter="' + filter + '"]')?.click();
+            filterStatus = statusKey(data);
+            byId('roomFilter').value = 'occupied';
+            currentGuestId = null;
             showToast(message);
-            await loadAllData();
+            await loadDirectory();
+            if (!byId('roomBoard').hidden) boardScroll = 0;
+            viewGuestDetail(savedId);
         } catch (error) {
             console.error('Guest save failed', error);
-            field('Error').textContent = 'Kayıt tamamlanamadı. Lütfen tekrar deneyin.';
+            field('Error').textContent = error.message === 'PROFILE_CHANGED'
+                ? 'Bu misafirin kaydı değişti. Güncel profili yeniden açın.'
+                : 'Kayıt tamamlanamadı. Lütfen tekrar deneyin.';
         } finally {
             saving = false;
             form.querySelector('.modal-body').inert = false;
@@ -807,8 +1023,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     document.querySelectorAll('.filter-btn').forEach(btn => {
         btn.addEventListener('click', () => {
-            document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
-            btn.classList.add('active');
+            byId('guestSearch').value = '';
             filterStatus = btn.dataset.filter;
             renderGuestList();
         });
@@ -823,7 +1038,7 @@ document.addEventListener('DOMContentLoaded', () => {
         setTimeout(() => t.classList.remove('show'), 3000);
     };
 
-    loadAllData();
+
 
     // ── SMART DATE EXPANSION ──
 });

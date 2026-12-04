@@ -618,6 +618,13 @@ service cloud.firestore {
       allow write: if isStaff() && isAdmin() && tid == callerTenant();
     }
 
+    match /crmRooms/{tid} {
+      allow get: if isStaff() && tid == callerTenant();
+      allow create, update: if isStaff() && tid == callerTenant() && isManagerOrAdmin()
+        && request.resource.data.keys().hasOnly(['rooms'])
+        && request.resource.data.rooms is list && request.resource.data.rooms.size() <= 5000;
+    }
+
     // --- Per-hotel notification settings (admin "Bildirimler" sekmesi). The
     //     onGuestOrderCreate Cloud Function reads this with the Admin SDK to
     //     customize the new-request push (title, show items, recipients, on/off).

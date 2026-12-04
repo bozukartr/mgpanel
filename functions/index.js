@@ -930,7 +930,7 @@ const TENANT_FIELD_COLLECTIONS = [
 ];
 const TENANT_DOC_COLLECTIONS = [
   'maintenance', 'financeConfig', 'pmsConfig', 'pmsOAuthCache', 'guestConfig',
-  'notifyConfig', 'issueConfig', 'restConfig', 'restCounters', 'shiftConfig'
+  'notifyConfig', 'issueConfig', 'restConfig', 'restCounters', 'shiftConfig', 'crmRooms'
 ];
 
 // Permanently remove ALL of a hotel's data (used by "Tamamen Sil").

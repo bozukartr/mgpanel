@@ -6,7 +6,7 @@
     <title>CRM Merkezi · Hotizy</title>
     <script src="js/core/theme.js?v=20261112i"></script>
     <link rel="stylesheet" href="css/modules/crm.css">
-    <link rel="stylesheet" href="css/modules/crm-theme.css?v=20261204b">
+    <link rel="stylesheet" href="css/modules/crm-theme.css?v=20261204d">
     <link rel="stylesheet" href="css/core/modal.css">
     <link rel="stylesheet" href="css/core/mobile-sheet.css">
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -44,35 +44,55 @@
             </div>
         </header>
 
-        <main class="crm-main">
-            <!-- Left Panel: Guest List -->
-            <aside class="guest-sidebar">
-                <div class="sidebar-header">
-                    <div class="search-wrap">
-                        <input type="text" id="guestSearch" placeholder="Ad, oda, telefon veya e-posta ara">
-                    </div>
-                    <button id="addGuestBtn" type="button" class="add-guest-btn">+ Misafir Ekle</button>
-                    <div class="filter-group">
-                        <button class="filter-btn active" data-filter="arrival">Bekleyen</button>
-                        <button class="filter-btn" data-filter="in_house">Konaklayan</button>
-                        <button class="filter-btn" data-filter="checked_out">Çıkış yapan</button>
+        <main class="room-workspace" id="workspace">
+            <section id="roomBoard" class="room-page" aria-label="Oda ve misafir yönetimi">
+                <div class="board-heading">
+                    <div><h1>Odalar ve misafirler</h1><p id="boardDate"></p></div>
+                    <div class="board-actions">
+                        <button id="manageRooms" class="room-button" hidden><span data-ic="gear"></span> Odaları tanımla</button>
+                        <button id="addGuestBtn" class="room-button primary"><span data-ic="plus"></span> Misafir ekle</button>
                     </div>
                 </div>
-                <div class="guest-list" id="guestList">
-                    <!-- Guest cards injected here -->
+                <nav class="board-tabs" aria-label="Konaklama durumu">
+                    <button class="filter-btn active" data-filter="in_house">Konaklayanlar</button>
+                    <button class="filter-btn" data-filter="arrival">Beklenenler <span id="arrivalCount"></span></button>
+                    <button class="filter-btn" data-filter="checked_out">Çıkışlar <span id="pastCount"></span></button>
+                </nav>
+                <div id="roomStats" class="room-stats"></div>
+                <div class="board-tools">
+                    <label class="board-search"><span data-ic="search"></span><input type="search" id="guestSearch" aria-label="Oda veya misafir ara" placeholder="Oda, misafir, telefon veya e-posta ara"></label>
+                    <select id="roomFilter" aria-label="Oda filtresi">
+                        <option value="occupied">Dolu odalar</option>
+                        <option value="all">Tüm odalar</option>
+                        <option value="vacant">Boş odalar</option>
+                        <option value="departure">Bugün çıkış olanlar</option>
+                        <option value="missing">Eksik bilgisi olanlar</option>
+                    </select>
                 </div>
-            </aside>
-
-            <!-- Right Panel: Guest 360 View -->
-            <section class="guest-detail" id="guestDetail">
-                <div class="empty-state">
-                    <div class="empty-icon" data-ic="user" data-ic-sw="1.4"></div>
-                    <h2>Misafir 360° Görünümü</h2>
-                    <p>Geçmişini, analizlerini görmek ve durumunu yönetmek için soldan bir misafir seçin.</p>
+                <div id="guestList" class="room-grid" aria-live="polite">Odalar yükleniyor…</div>
+            </section>
+            <section id="roomPage" class="room-page" hidden>
+                <button class="room-back" id="backToBoard"><span data-ic="arrowLeft"></span> <span id="backLabel">Odalara dön</span></button>
+                <div class="room-layout">
+                    <aside id="occupants"></aside>
+                    <section id="guestDetail" class="guest-detail" tabindex="-1"></section>
                 </div>
             </section>
         </main>
     </div>
+
+    <dialog id="roomSetup" aria-labelledby="setupTitle">
+        <form id="setupForm">
+            <h2 id="setupTitle">Oda tanımları</h2>
+            <label for="roomNumbers">Oda numaraları veya adları</label>
+            <p id="roomHelp">Her satıra bir oda yazabilir veya virgülle ayırabilirsiniz. Sıralı odalar için 101-120 gibi bir aralık girin.</p>
+            <textarea id="roomNumbers" rows="7" placeholder="101-120, 201-220, Villa A" aria-describedby="roomHelp" spellcheck="false"></textarea>
+            <output id="roomPreview"></output>
+            <p>Listeden çıkarılan bir odada konaklama sürüyorsa oda, son misafir çıkana kadar görünür.</p>
+            <div class="board-actions"><button type="button" id="cancelRooms" class="room-button">Vazgeç</button><button id="saveRooms" class="room-button primary">Odaları kaydet</button></div>
+        </form>
+    </dialog>
+    <datalist id="roomOptions"></datalist>
 
     <div id="addGuestModal" class="modal-backdrop" style="display:none" role="dialog" aria-modal="true" aria-labelledby="agTitle">
         <form id="guestForm" class="modal-content" autocomplete="off">
@@ -99,7 +119,7 @@
                             <option value="pre_arrival">Gelişi bekleniyor</option>
                             <option value="checked_out" disabled hidden>Çıkış yaptı</option>
                         </select></label>
-                        <label>Oda numarası<span id="agRoomRequired"> *</span><input id="agRoom" maxlength="40" placeholder="Örn. 204"></label>
+                        <label>Oda numarası<span id="agRoomRequired"> *</span><input id="agRoom" list="roomOptions" maxlength="40" placeholder="Örn. 204"></label>
                         <label>Giriş tarihi<input id="agCheckIn" type="date"></label>
                         <label>Çıkış tarihi<input id="agCheckOut" type="date"></label>
                     </div>
@@ -170,7 +190,8 @@
     <script src="js/core/realtime.js"></script>
     <script src="js/core/pwa.js"></script>
     <script src="js/modules/pms.js?v=20261204b"></script>
-    <script src="js/modules/crm.js?v=20261204c"></script>
+    <script src="js/modules/crm-rooms.js?v=20261204d"></script>
+    <script src="js/modules/crm.js?v=20261204d"></script>
     <script src="js/modules/room-access.js"></script>
     <script src="js/utils/modal-guard.js"></script>
 
