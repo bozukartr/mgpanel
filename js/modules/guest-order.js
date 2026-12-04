@@ -38,11 +38,12 @@
     let ROOM = (params.get('room') || params.get('oda') || '').trim().slice(0, 40);
     const DEMO = params.has('demo');
 
+    let sessionUnsub = null, activeStay = null, expiryTimer = null, stayReady = false;
     let CART_KEY, VERIFY_KEY, GUEST_KEY, SURNAME_KEY, COOLDOWN_KEY;
     function recomputeKeys() {
-        const r = ROOM || 'x';
+        const r = DEMO ? (ROOM || 'x') : (activeStay?.stayId || 'unverified');
         CART_KEY = `go2_cart_${TENANT}_${r}`;
-        VERIFY_KEY = `go2_verify_${TENANT}_${r}`;
+        VERIFY_KEY = DEMO ? `go2_verify_${TENANT}_${r}` : `go3_verify_${TENANT}`;
         GUEST_KEY = `go2_guest_${TENANT}_${r}`;
         SURNAME_KEY = `go2_surname_${TENANT}_${r}`;
         COOLDOWN_KEY = `go2_cd_${TENANT}_${r}`;
@@ -360,6 +361,7 @@
         return exp > Date.now() ? { u: currentUid(), e: exp } : null;
     }
     function isVerified() {
+        if (!DEMO) return stayReady && activeStay?.u === currentUid() && activeStay.e > Date.now();
         if (!ROOM) return false;
         const v = readVerify();
         if (!v || !(v.e > Date.now())) return false;
@@ -645,7 +647,7 @@
     //  BOOT
     // ════════════════════════════════════════════════════════════
     function boot() {
-        loadCart(); loadGuestName();
+        if (DEMO) { loadCart(); loadGuestName(); }
         wireShell();
         renderCartUI();
 
@@ -670,6 +672,7 @@
             // `sessionUid == request.auth.uid` koşulu düşüyor ve misafir
             // "Gönderilemedi" hatasından çıkamıyordu (özellikle mobilde).
             if (!u) {
+                if (activeStay) endStay();
                 // Oturum düştü — anonim girişi tekrar dene; UID muhtemelen değişecek.
                 auth.signInAnonymously().catch(() => {});
                 return;
@@ -679,7 +682,7 @@
             if (!started) {
                 started = true;
                 mintTenantClaim(); // best-effort, arka planda — sonucu beklenmez
-                loadData(); listenOrders();
+                restoreStay(); loadData();
                 return;
             }
             if (changed) {
@@ -687,9 +690,7 @@
                 // yerel doğrulama bayrağı geçersiz; kapı tekrar açılır ve
                 // dinleyici yeni UID'ye bağlanır.
                 mintTenantClaim();
-                clearVerified();
-                listenOrders();
-                maybeGate();
+                endStay();
             }
         });
         auth.signInAnonymously().catch(err => {
@@ -1168,11 +1169,13 @@
         if (DEMO) { stayData = demoStay(); renderStay(); return; }
         if (stayData || stayState === 'loading' || !canLoadStay()) { renderStay(); return; }
         stayState = 'loading'; renderStay();
+        const requestedStay = activeStay;
         fns.httpsCallable('getGuestStay')({ tenant: TENANT, room: ROOM, surname: loadSurname() }).then(res => {
+            if (requestedStay !== activeStay) return;
             if (res && res.data && res.data.ok) { stayData = res.data; stayState = 'idle'; }
             else stayState = 'error';
             renderStay();
-        }).catch(() => { stayState = 'error'; renderStay(); });
+        }).catch(() => { if (requestedStay === activeStay) { stayState = 'error'; renderStay(); } });
     }
     // Ana sayfadaki "Konaklama" kısayolu Profil sekmesine götürür (konaklama
     // bilgileri ayrı bir sheet değil, Profil'in bir bölümü).
@@ -1942,7 +1945,9 @@
             status: 'pending'
         }));
         const total = items.reduce((s, it) => s + (Number(it.price) || 0) * it.qty, 0);
+        const submittedStay = activeStay;
         const done = (id) => {
+            if (submittedStay !== activeStay) return;
             try { localStorage.setItem(COOLDOWN_KEY, String(Date.now() + COOLDOWN_MS)); } catch (e) {}
             cart = []; saveCart(); renderCartUI();
             btn.disabled = false; $('goSubmitLabel').textContent = t('guest.cart.submit');
@@ -1950,6 +1955,7 @@
             trackingId = id; showTab('orders'); openTracking(id);
         };
         const fail = (err) => {
+            if (submittedStay !== activeStay) return;
             const code = (err && err.code) || '';
             console.error('submit failed', code, err);
             btn.disabled = false; $('goSubmitLabel').textContent = t('guest.cart.submit');
@@ -1958,7 +1964,7 @@
             // "tekrar deneyin" mesajı burada ÇIKMAZ SOKAK: tekrar denemek asla
             // çalışmaz. Doğrulamayı sıfırlayıp kapıyı açarız — sepet korunur.
             if (code === 'permission-denied') {
-                clearVerified();
+                endStay();
                 toast(t('guest.gate.expired'), true);
                 openGate();
                 return;
@@ -1974,6 +1980,7 @@
             // koşuyor, dolayısıyla yazımın tam o andaki UID ile eşleşmesi
             // gerekir — arada anonim oturum yenilenmiş olabilir.
             tenantId: TENANT, room: ROOM, guestName: guestName || '', sessionUid: currentUid(),
+            guestId: activeStay.guestId, stayId: activeStay.stayId,
             status: 'pending', items, itemCount: items.length, total, currency: config.currency || '₺', showPrices: pricesOn(),
             statusLog: [{ status: 'pending', at: Date.now(), by: 'guest' }],
             createdAt: firebase.firestore.FieldValue.serverTimestamp(),
@@ -1992,17 +1999,102 @@
     function tsMs(o) { const c = o.createdAt; return (c && c.toMillis) ? c.toMillis() : (o.createdAtMs || 0); }
     function activeOrder() { return myOrders.filter(o => o.status !== 'completed' && o.status !== 'cancelled')[0] || null; }
 
-    function listenOrders() {
-        if (ordersUnsub) { ordersUnsub(); ordersUnsub = null; }
-        // tenantId filtresi KRİTİK: sessionUid tek başına aynı cihaz/tarayıcıda
-        // ?tenant= değişse bile sabit kalır (anonim auth origin bazlı LOCAL
-        // persistence) — tenantId olmadan bir otelin siparişleri başka bir
-        // otelin QR'ını okutan aynı misafire sızabilirdi.
-        ordersUnsub = db.collection('guestOrders').where('sessionUid', '==', sessionUid).where('tenantId', '==', TENANT).onSnapshot(snap => {
+    function resetStay() {
+        clearTimeout(expiryTimer);
+        if (sessionUnsub) sessionUnsub();
+        sessionUnsub = null;
+        if (ordersUnsub) ordersUnsub();
+        ordersUnsub = null;
+        activeStay = null;
+        stayReady = false;
+        myOrders = [];
+        lastStatusMap = {};
+        trackingId = null;
+        stayData = null;
+        stayState = 'idle';
+        guestName = '';
+        cart = [];
+        recomputeKeys();
+        $('goSubmit').disabled = false;
+        $('goSubmitLabel').textContent = t('guest.cart.submit');
+        $('goTrack').innerHTML = '';
+        $('goGateBirthYear').value = '';
+        $('goGateSurname').value = '';
+        $('goLiveBar').innerHTML = '';
+        delete $('goLiveBar').dataset.track;
+        closeFolio();
+        closeReservation();
+        closeItemSheet();
+        renderCart();
+        showOrderList();
+        onOrdersChanged();
+        renderAll();
+    }
+
+    function endStay() {
+        const stored = readVerify();
+        if (activeStay && stored?.stayId === activeStay.stayId && stored.e === activeStay.e) clearVerified();
+        if (activeStay && (!stored || stored.e === activeStay.e)) {
+            try {
+                for (const key of [GUEST_KEY, SURNAME_KEY, CART_KEY, COOLDOWN_KEY]) localStorage.removeItem(key);
+            } catch (e) {}
+        }
+        resetStay();
+        openGate();
+    }
+
+    function restoreStay() {
+        const saved = readVerify();
+        if (!saved?.stayId || !saved.guestId || !saved.room || saved.u !== currentUid() ||
+            !(saved.e > Date.now()) || (ROOM && ROOM !== saved.room)) return;
+        listenOrders(saved);
+    }
+
+    function stayOrders(db, tenant, stay) {
+        return db.collection('guestOrders').where('tenantId', '==', tenant)
+            .where('guestId', '==', stay.guestId).where('stayId', '==', stay.stayId);
+    }
+
+    function listenOrders(stay, identity) {
+        resetStay();
+        activeStay = stay;
+        ROOM = stay.room;
+        recomputeKeys();
+        expiryTimer = setTimeout(endStay, Math.max(0, stay.e - Date.now()));
+        sessionUnsub = db.collection('verifiedGuestSessions').doc(stay.u).onSnapshot(
+            { includeMetadataChanges: true }, snap => {
+                if (activeStay !== stay || snap.metadata.fromCache) return;
+                const session = snap.data();
+                if (!session || session.tenantId !== TENANT || session.guestId !== stay.guestId ||
+                    session.stayId !== stay.stayId || session.room !== stay.room) endStay();
+            }, () => { if (activeStay === stay) endStay(); });
+        ordersUnsub = stayOrders(db, TENANT, stay).onSnapshot({ includeMetadataChanges: true }, snap => {
+            if (activeStay !== stay || snap.metadata.fromCache) return;
+            if (stay.e <= Date.now()) { endStay(); return; }
+            if (!stayReady) {
+                stayReady = true;
+                try { localStorage.setItem(VERIFY_KEY, JSON.stringify(stay)); } catch (e) {}
+                loadCart();
+                if (identity) {
+                    setSurname(identity.surname);
+                    setGuestName(identity.name);
+                } else loadGuestName();
+                closeGate();
+                applyConfig();
+                renderAll();
+                if (currentTab === 'profile') loadStay();
+                if (currentTab === 'cart') renderCart();
+            }
             myOrders = snap.docs.map(d => Object.assign({ id: d.id }, d.data())).sort((a, b) => tsMs(b) - tsMs(a));
             onOrdersChanged();
-        }, err => console.error('orders listen', err));
+        }, err => {
+            if (activeStay !== stay) return;
+            console.error('orders listen', err);
+            endStay();
+            toast(t('guest.gate.expired'), true);
+        });
     }
+
     function onOrdersChanged() {
         // status değişimi → toast
         myOrders.forEach(o => {
@@ -2368,7 +2460,7 @@
         // odasını döner. QR'ın URL'sindeki eski room= değeri (varsa) yalnızca
         // ilk yüklemede sepet anahtarı bağlamı için kullanılmıştı; güvenlik
         // açısından hiç güvenilmiyordu ve burada tamamen göz ardı edilir.
-        const ok = (room, name) => {
+        const acceptDemo = (room, name) => {
             // ROOM ilk kez atanıyorsa (önceden boştu, genel 'x' anahtarı
             // altında bir sepet olabilir) bu sepeti yeni oda-bazlı anahtara
             // TAŞI — aksi halde recomputeKeys()+loadCart() doğrulama öncesi
@@ -2387,7 +2479,7 @@
             toast(guestName ? (t('guest.home.welcome') + ' ' + guestName.split(' ')[0]) : t('guest.gate.verified'));
         };
         try {
-            if (DEMO) { await new Promise(r => setTimeout(r, 500)); ok(ROOM || '101', titleCase(surname)); return; }
+            if (DEMO) { await new Promise(r => setTimeout(r, 500)); acceptDemo(ROOM || '101', titleCase(surname)); return; }
             if (!fns) { fail(t('guest.gate.noConnectionRetry')); return; }
             const res = await fns.httpsCallable('verifyGuestIdentity')({ tenant: TENANT, surname, birthYear });
             if (!res || !res.data || !res.data.ok) {
@@ -2404,7 +2496,12 @@
                 fail(t(REASON[(res && res.data && res.data.reason) || ''] || 'guest.gate.mismatch'));
                 return;
             }
-            ok(res.data.room, res.data.guestName || '');
+            const { room, guestId, stayId, expires } = res.data;
+            if (!room || !guestId || !stayId || !(expires > Date.now())) { fail(t('guest.gate.failed')); return; }
+            btn.disabled = false;
+            lbl.textContent = t('guest.gate.submit');
+            listenOrders({ room, guestId, stayId, u: currentUid(), e: expires },
+                { surname, name: res.data.guestName || '' });
         } catch (e) { console.error('verify failed', e); fail(t('guest.gate.failed')); }
     }
     function titleCase(s) { return String(s || '').toLocaleLowerCase('tr-TR').replace(/(^|\s)\S/g, c => c.toLocaleUpperCase('tr-TR')); }

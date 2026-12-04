@@ -51,36 +51,23 @@ service cloud.firestore {
       return request.auth.token.get('tenantId', null);
     }
 
-    // Misafirin doğrulanmış oturumu (bkz. functions/index.js:verifyGuestIdentity)
-    // — soyad+doğum yılı guestDirectory ile SUNUCU tarafında eşleştirilip
-    // yalnızca Admin SDK ile buraya yazılır (istemci asla yazamaz, aşağıdaki
-    // verifiedGuestSessions match bloğuna bakın). guestDirectory.status
-    // kontrolü SAYESİNDE checkout anında (personel misafiri çıkışa aldığı an)
-    // oturum otomatik geçersiz olur — ayrı bir "temizlik" fonksiyonu gerekmez.
-    // Eşleşmezse/oturum yoksa null döner; null hiçbir gerçek oda değeriyle
-    // ASLA eşleşmez (guestOrders.create'de kullanılışına bakın).
-    //
-    // ODA DEĞİŞİKLİĞİ: oturum, doğrulama anındaki odayı saklar. Resepsiyon
-    // misafiri başka odaya taşırsa (guestDirectory.room değişir) oturum eski
-    // odayı döndürmeye devam ediyordu — talepler (havlu, temizlik…) ESKİ
-    // odaya, belki yeni bir misafirin odasına gidiyordu. Artık dizindeki
-    // GÜNCEL oda oturumdakiyle aynı olmalı; değilse sipariş reddedilir ve
-    // misafir ekranı doğrulamayı yeniden ister (yeni odayı alır).
-    // DURUM ALANI YOK: verifyGuestIdentity status'u hiç yazılmamış eski/PMS
-    // kayıtlarını konaklayan sayıyor (CRM de öyle gösteriyor), bu kural ise
-    // reddediyordu — misafir doğrulanıyor ama HİÇBİR talep gönderemiyor,
-    // her denemede doğrulama ekranına geri düşüyordu. İkisi artık tutarlı:
-    // durum yoksa konaklıyor sayılır; checkout her zaman 'checked_out' yazar.
-    function verifiedSessionRoom(tid) {
-      let s = get(/databases/$(database)/documents/verifiedGuestSessions/$(request.auth.uid));
-      let g = get(/databases/$(database)/documents/guestDirectory/$(s.data.guestId)).data;
-      return (s.data.tenantId == tid
-        && g.get('status', 'in_house') == 'in_house'
-        && string(g.get('room', '')).trim() == s.data.room)
-        ? s.data.room : null;
+    // Server-issued identity. Recheck the directory on every order operation.
+    function ownsActiveStay(order, creating) {
+      let s = get(/databases/$(database)/documents/verifiedGuestSessions/$(request.auth.uid)).data;
+      let g = get(/databases/$(database)/documents/guestDirectory/$(s.guestId)).data;
+      return order.tenantId == s.tenantId && order.guestId == s.guestId
+        && order.stayId == s.stayId && s.stayId is string && s.stayId.size() > 0
+        && request.time < s.expiresAt
+        && g.tenantId.trim().lower() == s.tenantId
+        && g.get('status', 'in_house') in ['in_house', '']
+        && g.activeStayId == s.stayId
+        && (g.get('checkOut', '') == s.checkout || (g.checkOut == null && s.checkout == ''))
+        && string(g.room).trim() == s.room
+        && (!creating || order.room == s.room);
     }
+
     // A room the hotel EXPLICITLY knows is closed (checked-out guest) can
-    // never order — regardless of verifiedSessionRoom(). This is an
+    // never order — regardless of ownsActiveStay(). This is an
     // ADDITIONAL defense layer with a different source of truth (roomAccess
     // vs. verifiedGuestSessions/guestDirectory): it only blocks a room the
     // system has PROOF is closed (mirrored doc exists AND open==false); an
@@ -601,13 +588,9 @@ service cloud.firestore {
         || (isAdmin() && resource.data.get('tenantId', 'NO_TENANT_DOC') == callerTenant());
     }
 
-    // Misafirin doğrulanmış oturumu (bkz. verifiedSessionRoom() yukarıda) —
-    // yalnızca functions/index.js:verifyGuestIdentity tarafından Admin SDK
-    // ile yazılır (kurallardan bağımsız). İstemciye (misafir veya personel
-    // farketmez) hiçbir zaman doğrudan okuma/yazma izni verilmez — misafir
-    // kendi odasını kendi oturumuna sahte olarak yazamasın diye.
+    // Phones observe their own session ending. Only the server writes it.
     match /verifiedGuestSessions/{uid} {
-      allow read, write: if false;
+      allow get: if signedIn() && request.auth.uid == uid;
     }
 
     // --- Apex marketing site display mode (Açık / Yakında / Bakımda). Publicly
@@ -720,12 +703,12 @@ service cloud.firestore {
     }
 
     // --- Guest self-service orders. A guest (anonymous session) creates an order
-    //     bound to their own uid and may read ONLY their own orders; they can
+    //     bound to their verified guest and current stay. They can
     //     cancel one while it is still pending. The hotel's staff see and manage
     //     every order in their tenant. Tenant and session owner are immutable. ---
     match /guestOrders/{id} {
       allow read: if (isStaff() && resource.data.get('tenantId', 'NO_TENANT_DOC') == callerTenant())
-        || (signedIn() && resource.data.get('sessionUid', '') == request.auth.uid);
+        || (signedIn() && ownsActiveStay(resource.data, false));
 
       allow create: if signedIn()
         && request.resource.data.sessionUid == request.auth.uid
@@ -736,11 +719,8 @@ service cloud.firestore {
         && request.resource.data.items is list
         && request.resource.data.items.size() > 0 && request.resource.data.items.size() <= 20
         && validGuestOrderItems(request.resource.data.items)
-        // Kimlik/atama/iptal alanları sunucu (onGuestOrderCreate) ve personel
-        // içindir. Misafir guestId gönderirse sunucu kimlik damgalamasını
-        // atlıyor ve talep BAŞKA bir misafirin CRM profiline bağlanabiliyordu;
-        // assignedTo ile de talebi istediği personele atayabiliyordu.
-        && !request.resource.data.keys().hasAny(['guestId', 'stayId', 'assignedTo', 'assignedToName',
+        // Guest and stay must match the server session below. Staff fields are reserved.
+        && !request.resource.data.keys().hasAny(['assignedTo', 'assignedToName',
              'bridgeError', 'bridgeErrorAt', 'cancelReason', 'cancelledBy', 'cancelledAt', 'throttled'])
         // Doğrulama artık TÜM oteller için ZORUNLU (eski opsiyonel
         // requireVerification anahtarı kaldırıldı): sipariş yalnızca,
@@ -748,7 +728,7 @@ service cloud.firestore {
         // GERÇEK odasıyla eşleşirse oluşturulabilir — istemcinin gönderdiği
         // room değeri (eskiden URL'den okunuyordu) artık tek başına HİÇBİR
         // ŞEY kanıtlamaz, yalnızca doğrulanmış oturumla eşleşmesi gerekir.
-        && request.resource.data.room == verifiedSessionRoom(request.resource.data.tenantId)
+        && ownsActiveStay(request.resource.data, true)
         // Sistemin KANITLA bildiği (check-out yapılmış) bir odaya yeni
         // sipariş açılamaz — ek savunma katmanı (farklı kaynak: roomAccess).
         && !roomIsExplicitlyClosed(request.resource.data.tenantId, request.resource.data.room)
@@ -783,7 +763,7 @@ service cloud.firestore {
     //     read is NOT subject to this match's `allow` rules, so no client
     //     (staff or guest) needs direct read access anymore. Misafir kimlik
     //     doğrulaması artık burada değil, verifiedGuestSessions/guestDirectory
-    //     üzerinden yapılıyor (bkz. verifyGuestIdentity/verifiedSessionRoom). ---
+    //     üzerinden yapılıyor (bkz. verifyGuestIdentity/ownsActiveStay). ---
     match /roomAccess/{id} {
       // STAFF callers carry a real tenant (their own systemUsers doc), so
       // `get` is locked to their own hotel's rooms — closes the cross-tenant

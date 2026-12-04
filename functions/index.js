@@ -49,7 +49,7 @@ const REGION = 'us-central1';
 // When an in-app notification is written, push it to the recipient's
 // registered devices via FCM. Tokens live in `pushTokens` (doc id = token).
 // Requires a deployed function; until then the in-app bell still works.
-const { onDocumentCreated, onDocumentUpdated } = require('firebase-functions/v2/firestore');
+const { onDocumentCreated, onDocumentUpdated, onDocumentWritten } = require('firebase-functions/v2/firestore');
 
 exports.onNotificationCreate = onDocumentCreated(
   { document: 'notifications/{id}', region: REGION },
@@ -156,7 +156,7 @@ exports.onGuestOrderCreate = onDocumentCreated(
           .where('sessionUid', '==', sessionUid).where('tenantId', '==', tenantId).get();
         const recent = mine.docs.filter((d) => {
           const x = d.data() || {};
-          if (x.throttled) return false;
+          if (x.throttled || x.stayId !== o.stayId || x.guestId !== o.guestId) return false;
           const t = (x.createdAt && x.createdAt.toMillis) ? x.createdAt.toMillis() : (Number(x.createdAtMs) || 0);
           return t >= since;
         }).length;
@@ -1459,40 +1459,90 @@ exports.verifyGuestIdentity = onCall({ region: REGION }, async (request) => {
   const room = String(guest.data.room || '').trim();
   if (!room) return { ok: false, reason: 'no_room' }; // ör. pre-arrival — henüz oda atanmamış
 
+  let session;
   try {
-    await db.collection('verifiedGuestSessions').doc(request.auth.uid).set({
-      tenantId: tenant,
-      guestId: guest.id,
-      room: room,
-      verifiedAt: admin.firestore.FieldValue.serverTimestamp()
+    session = await db.runTransaction(async tx => {
+      const ref = db.collection('guestDirectory').doc(guest.id);
+      const current = (await tx.get(ref)).data();
+      if (!current || current.tenantId !== guest.data.tenantId ||
+          current.name !== guest.data.name || Number(current.birthYear) !== birthYear ||
+          !inHouse(current) || String(current.room || '').trim() !== room) return null;
+
+      let stayId = current.activeStayId;
+      if (!stayId) {
+        // Older properties may have guests without a stay record.
+        const stay = db.collection('stays').doc();
+        stayId = stay.id;
+        tx.set(stay, {
+          tenantId: current.tenantId, guestId: guest.id, guestName: current.name || '',
+          room, checkIn: current.checkIn || '', checkOut: current.checkOut || '',
+          status: 'in_house', createdAt: admin.firestore.FieldValue.serverTimestamp()
+        });
+        tx.update(ref, { activeStayId: stayId });
+      }
+      const checkout = current.checkOut || '';
+      const end = /^\d{4}-\d{2}-\d{2}$/.test(checkout)
+        ? Date.parse(checkout + 'T00:00:00+03:00') + 86400000 : Infinity;
+      const expires = Math.min(Date.now() + 12 * 3600000, end);
+      tx.set(db.collection('verifiedGuestSessions').doc(request.auth.uid), {
+        tenantId: tenant, guestId: guest.id, stayId, room, checkout,
+        expiresAt: admin.firestore.Timestamp.fromMillis(expires),
+        verifiedAt: admin.firestore.FieldValue.serverTimestamp()
+      });
+      return { guestId: guest.id, stayId, expires };
     });
   } catch (e) {
     console.error('verifiedGuestSessions write failed', e);
     return { ok: false };
   }
-
+  if (!session) return { ok: false, reason: 'no_match' };
   await clearGuestLookupTarget(tenant, _normTr(surname));
-  return { ok: true, room: room, guestName: String(guest.data.name || '').trim() };
+  return { ok: true, room, guestName: String(guest.data.name || '').trim(), ...session };
 });
 
-// ── Gönderilmiş sipariş kalemi düzenleme/iptal (QR self-servis) ────────
-// Misafir, personel henüz üstlenmediği (kalem hâlâ 'pending' VE ona bağlı
-// guestLogs aynası hâlâ 'Following') bir kalemi değiştirebilir/iptal
-// edebilir. guestOrders.items[itemId] VE onun deterministik guestLogs
-// aynası (qr_{orderId}_{itemId}, bkz. order-bridge.js) TEK bir transaction
-// içinde birlikte güncellenir — yalnızca guestOrders güncellenip guestLogs
-// aynası eskide kalırsa personel artık var olmayan/değişmiş bir işle
-// uğraşabilir (panel.js'in syncOrderItem'ındaki SIRALI/best-effort iki-
-// transaction deseni, düşük riskli TERS yön için yeterliydi ama bu yön
-// için değil). guestLogs'ta 'Cancelled' durumu yoktur (yalnızca
-// Following/InProgress/Solved) — iptal edilen, hâlâ dokunulmamış bir ayna
-// yeni bir durum icat etmek yerine doğrudan SİLİNİR.
-// Yalnızca qty + note yamalanabilir — bilinçli bir sınırlama: option/
-// modifiers da patchlenebilseydi cur.price (sepet ekleme anında seçilen
-// seçenek/özelleştirmenin farkıyla birlikte GÖMÜLMÜŞ tek birim fiyat,
-// bkz. guest-order.js confirmItemSheet) o an yeniden hesaplanması
-// gerekirdi; misafir tarafı UI bunu hiç sunmuyor (yalnızca adet/not
-// düzenlenebilir), bu yüzden fiyatı bozabilecek bir yüzey hiç açılmıyor.
+function inHouse(guest) {
+  return (!guest.status || guest.status === 'in_house') &&
+    (!/^\d{4}-\d{2}-\d{2}$/.test(guest.checkOut) || guest.checkOut >= _istanbulToday());
+}
+
+function matchesCurrentStay(guest, session) {
+  return guest && inHouse(guest) && String(guest.tenantId).trim().toLowerCase() === session.tenantId &&
+    guest.activeStayId === session.stayId && (guest.checkOut || '') === session.checkout &&
+    String(guest.room || '').trim() === session.room;
+}
+
+// An open order list may receive no more snapshots after checkout.
+// Notify every verified phone, rechecking current state for delayed events.
+exports.refreshGuestOrderSessions = onDocumentWritten(
+  { document: 'guestDirectory/{guestId}', region: REGION, retry: true },
+  async event => {
+    const before = event.data.before.data();
+    const after = event.data.after.data();
+    const fields = ['status', 'room', 'activeStayId', 'checkOut', 'tenantId'];
+    if (!before || (after && fields.every(key => before[key] === after[key]))) return;
+    const guestId = event.params.guestId;
+    const sessions = await db.collection('verifiedGuestSessions').where('guestId', '==', guestId).get();
+    for (const doc of sessions.docs) {
+      await db.runTransaction(async tx => {
+        const session = (await tx.get(doc.ref)).data();
+        if (!session || session.guestId !== guestId) return;
+        const guest = (await tx.get(db.collection('guestDirectory').doc(guestId))).data();
+        if (!matchesCurrentStay(guest, session)) tx.delete(doc.ref);
+      });
+    }
+  }
+);
+
+async function requireOrderStay(tx, uid, order) {
+  const denied = new HttpsError('permission-denied', 'Aktif konaklamanızı doğrulayın.');
+  const session = (await tx.get(db.collection('verifiedGuestSessions').doc(uid))).data();
+  if (!session || !session.stayId || !session.guestId ||
+      session.tenantId !== order.tenantId || session.guestId !== order.guestId ||
+      session.stayId !== order.stayId || !(session.expiresAt?.toMillis() > Date.now())) throw denied;
+  const guest = (await tx.get(db.collection('guestDirectory').doc(session.guestId))).data();
+  if (!matchesCurrentStay(guest, session)) throw denied;
+}
+
 function guestOrderItemPatch(raw) {
   const d = raw || {};
   const patch = {};
@@ -1604,7 +1654,7 @@ exports.updateGuestOrderItem = onCall({ region: REGION }, async (request) => {
       const orderSnap = await tx.get(orderRef);
       if (!orderSnap.exists) throw new HttpsError('not-found', 'Sipariş bulunamadı.');
       const order = orderSnap.data() || {};
-      if (order.sessionUid !== request.auth.uid) throw new HttpsError('permission-denied', 'Bu sipariş size ait değil.');
+      await requireOrderStay(tx, request.auth.uid, order);
       if (order.status === 'cancelled') throw new HttpsError('failed-precondition', 'Bu sipariş iptal edilmiş.');
       const items = Array.isArray(order.items) ? order.items.slice() : [];
       const idx = findOrderItemIndex(items, itemId);
@@ -1690,7 +1740,7 @@ exports.cancelGuestOrderItem = onCall({ region: REGION }, async (request) => {
       const orderSnap = await tx.get(orderRef);
       if (!orderSnap.exists) throw new HttpsError('not-found', 'Sipariş bulunamadı.');
       const order = orderSnap.data() || {};
-      if (order.sessionUid !== request.auth.uid) throw new HttpsError('permission-denied', 'Bu sipariş size ait değil.');
+      await requireOrderStay(tx, request.auth.uid, order);
       if (order.status === 'cancelled') throw new HttpsError('failed-precondition', 'Bu sipariş zaten iptal edilmiş.');
       const items = Array.isArray(order.items) ? order.items.slice() : [];
       const idx = findOrderItemIndex(items, itemId);
@@ -1768,7 +1818,7 @@ exports.cancelGuestOrder = onCall({ region: REGION }, async (request) => {
       const orderSnap = await tx.get(orderRef);
       if (!orderSnap.exists) throw new HttpsError('not-found', 'Sipariş bulunamadı.');
       const order = orderSnap.data() || {};
-      if (order.sessionUid !== request.auth.uid) throw new HttpsError('permission-denied', 'Bu sipariş size ait değil.');
+      await requireOrderStay(tx, request.auth.uid, order);
       if (order.status === 'cancelled') return; // zaten iptal — idempotent no-op
 
       const items = Array.isArray(order.items) ? order.items.slice() : [];
@@ -1848,7 +1898,7 @@ exports.submitItemRating = onCall({ region: REGION }, async (request) => {
       const orderSnap = await tx.get(orderRef);
       if (!orderSnap.exists) throw new HttpsError('not-found', 'Sipariş bulunamadı.');
       const order = orderSnap.data() || {};
-      if (order.sessionUid !== request.auth.uid) throw new HttpsError('permission-denied', 'Bu sipariş size ait değil.');
+      await requireOrderStay(tx, request.auth.uid, order);
       const items = Array.isArray(order.items) ? order.items.slice() : [];
       const idx = findOrderItemIndex(items, itemId);
       if (idx === -1) throw new HttpsError('not-found', 'Kalem bulunamadı.');
