@@ -150,7 +150,7 @@ document.addEventListener('DOMContentLoaded', () => {
         
         const searching = search.trim() !== '';
         let filtered = guestDirectory.filter(g => {
-            const matchesSearch = g.name.toLowerCase().includes(search) || (g.room && g.room.includes(search));
+            const matchesSearch = [g.name, g.room, g.phone, g.email].some(value => String(value || '').toLowerCase().includes(search));
 
             // Global search: while typing, match across ALL statuses (bekleyen /
             // konaklayan / çıkış yapmış) regardless of the active filter tab.
@@ -217,6 +217,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const gRes = reservations.filter(r => (r.guestName || '').toLocaleLowerCase('tr-TR') === guestNameLower);
         
         const tags = generateTags(gLogs, gRes);
+        if (guest.vip && !tags.includes('VIP')) tags.push('VIP');
+        const facts = Object.entries(contactFields).filter(([key]) => guest[key]);
 
         const interactions = [
             ...gLogs.map(l => ({ ...l, interactionType: 'issue', sortDate: l.createdAt ? (l.createdAt.toDate ? l.createdAt.toDate() : new Date(l.createdAt)) : new Date(l.date) })),
@@ -246,7 +248,11 @@ document.addEventListener('DOMContentLoaded', () => {
                     <div class="profile-facts">
                         ${guest.checkIn ? `<span class="pf"><b>Giriş</b>${esc(fmtDayTR(guest.checkIn))}</span>` : ''}
                         ${guest.checkOut ? `<span class="pf"><b>Çıkış</b>${esc(fmtDayTR(guest.checkOut))}</span>` : ''}
-                        ${guest.birthYear ? `<span class="pf"><b>Doğum yılı</b>${esc(guest.birthYear)}</span>` : ''}
+                        ${guest.birthDate ? `<span class="pf"><b>Doğum tarihi</b>${esc(fmtDayTR(guest.birthDate))}</span>`
+                            : guest.birthYear ? `<span class="pf"><b>Doğum yılı</b>${esc(guest.birthYear)}</span>` : ''}
+                    </div>
+                    <div class="guest-contact">
+                        ${facts.map(([key, label]) => `<div><b>${label}</b> ${esc(guest[key])}</div>`).join('')}
                     </div>
                     ${(!guest.birthYear && guest.status === 'in_house') ? `<div class="profile-warn">${crmIc('alert')} Doğum yılı eksik — misafir QR ekranında kimliğini doğrulayamaz.</div>` : ''}
                 </div>
@@ -541,112 +547,262 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     try { const q0 = new URLSearchParams(location.search).get('q'); if (q0) setTimeout(() => applySearch(q0), 0); } catch (e) {}
 
-    // ── Manual guest add (works without a PMS) ─────────────────
-    const addGuestModal = document.getElementById('addGuestModal');
-    const openAddGuest = () => {
-        ['agName', 'agRoom', 'agCheckIn', 'agCheckOut', 'agBirthYear'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
-        document.getElementById('agStatus').value = 'in_house';
-        addGuestModal.style.display = 'block';
-        setTimeout(() => document.getElementById('agName')?.focus(), 80);
+    const modal = document.getElementById('addGuestModal');
+    const form = document.getElementById('guestForm');
+    const field = key => document.getElementById('ag' + key);
+    const contactFields = {
+        phone: 'Telefon', email: 'E-posta', nationality: 'Uyruk',
+        language: 'İletişim dili', company: 'Şirket', preferences: 'Tercihler'
     };
-    const closeAddGuest = () => { addGuestModal.style.display = 'none'; };
-    document.getElementById('addGuestBtn')?.addEventListener('click', openAddGuest);
-    document.getElementById('agCancel')?.addEventListener('click', closeAddGuest);
-    // PMS'ten doldur: entegrasyon açıksa ad/oda yazarken PMS önerisi gelir;
-    // seçilen kayıt giriş/çıkış tarihlerini ve doğum yılını da doldurur (doğum
-    // yılı misafirin QR doğrulaması için zorunlu, çoğu PMS profilinde var).
-    // Eskiden CRM PMS'i hiç kullanmıyordu — her misafir elle yazılıyordu.
+    const contactInput = key => field(key[0].toUpperCase() + key.slice(1));
+    const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Istanbul' });
+    for (let year = Number(today().slice(0, 4)); year >= 1900; year--) {
+        field('BirthYear').add(new Option(String(year), String(year)));
+    }
+    let editing = null;
+    let returnFocus = null;
+    let saving = false;
+
+    function dateValue(value) {
+        const raw = String(value || '').trim();
+        const local = raw.match(/^(\d{1,2})[./](\d{1,2})[./](\d{4})$/);
+        if (local) return [local[3], local[2].padStart(2, '0'), local[1].padStart(2, '0')].join('-');
+        return /^\d{4}-\d\d-\d\d(?:T|$)/.test(raw) ? raw.slice(0, 10) : '';
+    }
+
+    function addDays(iso, nights) {
+        const date = new Date(iso + 'T00:00:00Z');
+        date.setUTCDate(date.getUTCDate() + nights);
+        return date.toISOString().slice(0, 10);
+    }
+
+    function updateDates() {
+        const start = field('CheckIn').value;
+        const end = field('CheckOut').value;
+        field('CheckOut').min = start ? addDays(start, 1) : '';
+        const nights = start && end ? (Date.parse(end) - Date.parse(start)) / 86400000 : 0;
+        field('Nights').textContent = nights > 0 ? nights + ' gece' : '';
+        field('CheckOut').setCustomValidity(start && end && end <= start ? 'Çıkış, giriş tarihinden sonra olmalı.' : '');
+        form.querySelectorAll('[data-nights]').forEach(button => {
+            button.setAttribute('aria-pressed', Number(button.dataset.nights) === nights ? 'true' : 'false');
+        });
+        const birth = field('BirthDate').value;
+        if (birth) field('BirthYear').value = birth.slice(0, 4);
+        field('BirthYear').disabled = !!birth;
+        field('Room').required = field('Status').value === 'in_house';
+        field('RoomRequired').hidden = !field('Room').required;
+    }
+
+    form.addEventListener('input', () => {
+        field('Error').textContent = '';
+        updateDates();
+    });
+    form.addEventListener('invalid', event => {
+        if (field('More').contains(event.target)) field('More').open = true;
+    }, true);
+    form.querySelectorAll('input[type=date]').forEach(input => {
+        input.addEventListener('click', () => {
+            try { input.showPicker?.(); } catch (_) { /* Native calendar control remains available. */ }
+        });
+    });
+    field('Today').onclick = () => { field('CheckIn').value = today(); updateDates(); };
+    form.querySelectorAll('[data-nights]').forEach(button => {
+        button.onclick = () => {
+            if (!field('CheckIn').value) field('CheckIn').value = today();
+            field('CheckOut').value = addDays(field('CheckIn').value, Number(button.dataset.nights));
+            updateDates();
+        };
+    });
+
+    function fillProfile(guest) {
+        field('Name').value = guest.name || '';
+        field('Room').value = guest.room === 'Pre-Arrival' ? '' : guest.room || '';
+        field('CheckIn').value = dateValue(guest.checkIn);
+        field('CheckOut').value = dateValue(guest.checkOut);
+        field('BirthDate').value = dateValue(guest.birthDate);
+        field('BirthYear').value = guest.birthYear || '';
+        field('Vip').checked = !!guest.vip;
+        for (const key of Object.keys(contactFields)) contactInput(key).value = guest[key] || '';
+        updateDates();
+    }
+
+    function openGuestForm(guest) {
+        if (saving) return;
+        editing = guest || null;
+        returnFocus = document.activeElement;
+        form.reset();
+        field('Title').textContent = editing ? 'Misafiri düzenle' : 'Misafir ekle';
+        field('Save').textContent = editing ? 'Kaydet' : 'Misafiri ekle';
+        field('Error').textContent = '';
+        field('More').open = false;
+        field('NotesField').hidden = !!editing;
+        field('Status').value = guest?.status || 'in_house';
+        field('Status').disabled = guest?.status === 'checked_out';
+        field('BirthDate').max = today();
+        field('YearRequired').hidden = !!editing;
+        field('BirthYear').required = !editing;
+        fillProfile(guest || {});
+        modal.style.display = 'flex';
+        form.querySelector('.modal-body').scrollTop = 0;
+        field('Name').focus();
+    }
+
+    const openAddGuest = () => openGuestForm(null);
+    window.openRoomChangeModal = id => {
+        const guest = guestDirectory.find(item => item.id === id);
+        if (guest) openGuestForm(guest);
+    };
+    function closeGuestForm() {
+        if (saving) return;
+        modal.style.display = 'none';
+        editing = null;
+        returnFocus?.focus();
+    }
+    document.getElementById('addGuestBtn').onclick = openAddGuest;
+    field('Cancel').onclick = closeGuestForm;
+    field('Close').onclick = closeGuestForm;
+    modal.addEventListener('click', event => { if (event.target === modal) closeGuestForm(); });
+    modal.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && !event.defaultPrevented) closeGuestForm();
+        if (event.key !== 'Tab') return;
+        const controls = [...form.querySelectorAll('input, select, textarea, summary, button')]
+            .filter(el => !el.disabled && el.getClientRects().length);
+        const first = controls[0], last = controls[controls.length - 1];
+        if (event.shiftKey && event.target === first) { event.preventDefault(); last.focus(); }
+        if (!event.shiftKey && event.target === last) { event.preventDefault(); first.focus(); }
+    });
+
     if (window.PMS) {
-        const toTr = (iso) => (/^\d{4}-\d{2}-\d{2}$/.test(iso || '') ? iso.slice(8, 10) + '/' + iso.slice(5, 7) + '/' + iso.slice(0, 4) : '');
         PMS.attach({
-            nameInput: document.getElementById('agName'),
-            roomInput: document.getElementById('agRoom'),
-            onPick: (g) => {
-                const ci = toTr(g.checkIn), co = toTr(g.checkOut);
-                if (ci) document.getElementById('agCheckIn').value = ci;
-                if (co) document.getElementById('agCheckOut').value = co;
-                if (g.birthYear) document.getElementById('agBirthYear').value = g.birthYear;
+            nameInput: field('Name'), roomInput: field('Room'),
+            enabled: () => !editing,
+            onPick: guest => {
+                if (editing) return;
+                field('CheckIn').value = dateValue(guest.checkIn) || field('CheckIn').value;
+                field('CheckOut').value = dateValue(guest.checkOut) || field('CheckOut').value;
+                if (guest.birthDate || guest.birthYear) {
+                    field('BirthDate').value = dateValue(guest.birthDate);
+                    field('BirthYear').value = guest.birthYear || '';
+                }
+                if (guest.vip != null) field('Vip').checked = !!guest.vip;
+                for (const key of Object.keys(contactFields)) {
+                    if (guest[key]) contactInput(key).value = guest[key];
+                }
+                updateDates();
             }
         });
     }
-    addGuestModal?.addEventListener('click', (e) => { if (e.target === addGuestModal) closeAddGuest(); });
-    ['agCheckIn', 'agCheckOut'].forEach(id => {
-        document.getElementById(id)?.addEventListener('blur', (e) => { e.target.value = smartExpandDate(e.target.value.trim()); });
-    });
-    document.getElementById('agSave')?.addEventListener('click', async () => {
-        const name = document.getElementById('agName').value.trim();
-        const status = document.getElementById('agStatus').value;
-        const room = document.getElementById('agRoom').value.trim();
-        const checkIn = toIsoDate(smartExpandDate(document.getElementById('agCheckIn').value.trim()));
-        const checkOut = toIsoDate(smartExpandDate(document.getElementById('agCheckOut').value.trim()));
-        const birthYearRaw = document.getElementById('agBirthYear').value.trim();
-        const birthYear = birthYearRaw ? parseInt(birthYearRaw, 10) : null;
-        const thisYear = new Date().getFullYear();
-        if (!name) return showToast('Lütfen misafir adını girin.', true);
-        if (status === 'in_house' && !room) return showToast('Konaklayan misafir için oda numarası gerekli.', true);
-        // Doğum yılı artık misafirin QR self-servis sayfasında kendi kimliğiyle
-        // (soyad + doğum yılı) doğrulanabilmesi için ZORUNLU — bkz. güvenlik
-        // denetimi: eskiden oda numarası tek başına "kimlik" gibi davranıyordu,
-        // aynı odadaki farklı isimli misafirler kendi kimlikleriyle
-        // doğrulanamıyordu ve oda numarası URL'de kolayca değiştirilebiliyordu.
-        if (!birthYear || birthYear < 1900 || birthYear > thisYear) {
-            return showToast('Lütfen geçerli bir doğum yılı girin — misafirin QR ile giriş yapabilmesi için gerekli.', true);
+
+    async function saveProfile(data) {
+        const guestRef = editing ? db.collection('guestDirectory').doc(editing.id) : db.collection('guestDirectory').doc();
+        const ops = [];
+        if (data.status !== 'checked_out') {
+            const stayId = editing?.activeStayId;
+            const stayRef = stayId ? db.collection('stays').doc(stayId) : db.collection('stays').doc();
+            data.activeStayId = stayRef.id;
+            const stay = {
+                tenantId: TENANT_ID, guestId: guestRef.id, guestName: data.name,
+                room: data.room, status: data.status, checkIn: data.checkIn, checkOut: data.checkOut
+            };
+            if (!stayId) stay.createdAt = firebase.firestore.FieldValue.serverTimestamp();
+            ops.push(batch => batch.set(stayRef, stay, { merge: true }));
         }
-        const dup = guestDirectory.find(g => (g.name || '').toLowerCase() === name.toLowerCase() && g.status !== 'checked_out');
-        if (dup && !confirm(`"${name}" zaten kayıtlı görünüyor. Yine de yeni kayıt eklensin mi?`)) return;
-        const btn = document.getElementById('agSave');
-        btn.textContent = 'Kaydediliyor...'; btn.disabled = true;
-        try {
-            // Oda çakışması: aynı odada, farklı isimde HÂLÂ konaklayan (in_house)
-            // başka bir misafir var mı — önceden hiç kontrol edilmiyordu, iki
-            // resepsiyonist eşzamanlı olarak aynı odayı iki farklı misafire
-            // atayabiliyordu (bkz. tutarlılık denetimi). Yerel önbellek yerine
-            // taze bir sunucu okuması kullanılır.
-            if (status === 'in_house' && room) {
-                const roomKey = room.toLowerCase();
-                const snap = await db.collection('guestDirectory')
-                    .where('tenantId', '==', TENANT_ID).where('status', '==', 'in_house').get();
-                const occupant = snap.docs.map(d => d.data())
-                    .find(g => (g.room || '').trim().toLowerCase() === roomKey && (g.name || '').toLowerCase() !== name.toLowerCase());
-                if (occupant && !confirm(`Oda ${room} şu anda "${occupant.name}" adına dolu görünüyor.\n\nYine de bu odayı "${name}" için de kaydetmek istiyor musunuz?`)) {
-                    btn.textContent = 'Kaydet'; btn.disabled = false;
-                    return;
+        if (editing) {
+            ops.push(batch => batch.update(guestRef, data));
+            const renamed = data.name !== editing.name;
+            const moved = data.room !== editing.room || data.status !== editing.status;
+            if (renamed || moved) {
+                await ensureGuestActivity();
+                for (const [collection, records] of [['guestLogs', guestLogs], ['reservations', reservations]]) {
+                    for (const record of records) {
+                        const sameGuest = record.guestId ? record.guestId === editing.id
+                            : (record.guestName || '').toLocaleLowerCase('tr-TR') === editing.name.toLocaleLowerCase('tr-TR');
+                        if (!sameGuest) continue;
+                        const changes = {};
+                        if (renamed) changes.guestName = data.name;
+                        if (moved && (!record.stayId || record.stayId === data.activeStayId)) {
+                            changes.room = data.status === 'pre_arrival' ? 'Pre-Arrival' : data.room;
+                        }
+                        if (Object.keys(changes).length) ops.push(batch => batch.update(db.collection(collection).doc(record.id), changes));
+                    }
                 }
             }
-            const newGuestRef = await db.collection('guestDirectory').add({
-                name: name,
-                nameKey: name.toLocaleLowerCase('tr-TR'), // hedefli sorgu anahtarı (bkz. guest-directory.js)
-                room: status === 'pre_arrival' ? (room || '') : room,
-                status: status,
-                checkIn: checkIn || '',
-                checkOut: checkOut || '',
-                birthYear: birthYear,
-                tenantId: TENANT_ID,
-                lastUpdated: new Date().toISOString()
-            });
-            // Konaklama gerektiren durumlar için stays kaydı aç (kimlik
-            // migrasyonu) — guestId'yi açıkça geçerek isim eşleştirmesine
-            // (ve yukarıdaki onaylanmış mükerrer isim senaryosunda YANLIŞ
-            // misafire yazmaya) hiç girmez.
-            if (status === 'in_house' || status === 'pre_arrival') {
-                try {
-                    await GuestDirectory.syncGuestStatus(name, {
-                        guestId: newGuestRef.id, room: room, status: status,
-                        checkIn: checkIn || '', checkOut: checkOut || ''
-                    });
-                } catch (e2) { console.error('stay create failed', e2); }
+        } else {
+            data.notes = field('Notes').value.trim();
+            ops.push(batch => batch.set(guestRef, data));
+        }
+        for (let i = 0; i < ops.length; i += 450) {
+            const batch = db.batch();
+            ops.slice(i, i + 450).forEach(apply => apply(batch));
+            await batch.commit();
+        }
+        return guestRef.id;
+    }
+
+    form.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (saving) return;
+        updateDates();
+        if (!form.reportValidity()) return;
+        const name = field('Name').value.trim();
+        const room = field('Room').value.trim();
+        const status = field('Status').value;
+        if (!name || (status === 'in_house' && !room)) {
+            field('Error').textContent = !name ? 'Misafir adını girin.' : 'Oda numarasını girin.';
+            field(!name ? 'Name' : 'Room').focus();
+            return;
+        }
+        const data = {
+            tenantId: TENANT_ID, name, nameKey: name.toLocaleLowerCase('tr-TR'), room, status,
+            checkIn: field('CheckIn').value, checkOut: field('CheckOut').value,
+            birthDate: field('BirthDate').value, birthYear: Number(field('BirthYear').value) || null,
+            vip: field('Vip').checked, lastUpdated: new Date().toISOString()
+        };
+        for (const key of Object.keys(contactFields)) data[key] = contactInput(key).value.trim();
+        // Keep older imported date formats when the operator edits unrelated fields.
+        for (const key of ['checkIn', 'checkOut', 'birthDate']) {
+            if (editing?.[key] && !dateValue(editing[key]) && !data[key]) data[key] = editing[key];
+        }
+        const duplicate = guestDirectory.some(g => g.id !== editing?.id && g.status !== 'checked_out' &&
+            (g.name || '').toLocaleLowerCase('tr-TR') === data.nameKey);
+        if (duplicate && name !== editing?.name && !confirm('Bu isimle aktif bir misafir var. Devam edilsin mi?')) return;
+        saving = true;
+        const btn = field('Save');
+        const label = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = 'Kaydediliyor…';
+        field('Error').textContent = '';
+        form.querySelector('.modal-body').inert = true;
+        try {
+            if (status === 'in_house' && (room !== editing?.room || editing?.status !== status)) {
+                const snap = await db.collection('guestDirectory').where('tenantId', '==', TENANT_ID)
+                    .where('status', '==', 'in_house').get();
+                const occupant = snap.docs.find(doc => doc.id !== editing?.id &&
+                    String(doc.data().room || '').trim().toLowerCase() === room.toLowerCase());
+                if (occupant && !confirm('Oda ' + room + ' şu anda ' + occupant.data().name + ' adına kayıtlı. Devam edilsin mi?')) return;
             }
-            closeAddGuest();
-            showToast('Misafir eklendi.');
+            currentGuestId = await saveProfile(data);
+            const message = editing ? 'Misafir güncellendi.' : 'Misafir eklendi.';
+            saving = false;
+            form.querySelector('.modal-body').inert = false;
+            closeGuestForm();
+            activityLoaded = false;
+            document.getElementById('guestSearch').value = '';
+            const filter = status === 'pre_arrival' ? 'arrival' : status;
+            document.querySelector('.filter-btn[data-filter="' + filter + '"]')?.click();
+            showToast(message);
             await loadAllData();
-        } catch (e) {
-            console.error('add guest failed', e);
-            showToast('Misafir eklenemedi.', true);
+        } catch (error) {
+            console.error('Guest save failed', error);
+            field('Error').textContent = 'Kayıt tamamlanamadı. Lütfen tekrar deneyin.';
         } finally {
-            btn.textContent = 'Kaydet'; btn.disabled = false;
+            saving = false;
+            form.querySelector('.modal-body').inert = false;
+            btn.disabled = false;
+            btn.textContent = label;
         }
     });
-    
+
     document.querySelectorAll('.filter-btn').forEach(btn => {
         btn.addEventListener('click', () => {
             document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
@@ -668,187 +824,4 @@ document.addEventListener('DOMContentLoaded', () => {
     loadAllData();
 
     // ── SMART DATE EXPANSION ──
-    const toIsoDate = (val) => {
-        if (!val) return '';
-        const p = val.split('/');
-        if (p.length === 3) return `${p[2]}-${p[1].padStart(2,'0')}-${p[0].padStart(2,'0')}`;
-        return val;
-    };
-    const toDisplayDate = (iso) => {
-        if (!iso) return '';
-        const p = iso.split('-');
-        if (p.length === 3) return `${p[2]}/${p[1]}/${p[0]}`;
-        return iso;
-    };
-    const smartExpandDate = (input) => {
-        if (!input) return '';
-        let v = input.replace(/\D/g, ''); 
-        
-        if (input.includes('.')) {
-            const parts = input.split('.');
-            if (parts.length >= 2) {
-                const dd = parts[0].padStart(2, '0');
-                const mm = parts[1].padStart(2, '0');
-                let yy = new Date().getFullYear();
-                if (parts[2]) yy = parts[2].length === 2 ? `20${parts[2]}` : parts[2];
-                return `${dd}/${mm}/${yy}`;
-            }
-        }
-
-        if (v.length === 8) return `${v.slice(0,2)}/${v.slice(2,4)}/${v.slice(4)}`; 
-        if (v.length === 6) return `${v.slice(0,2)}/${v.slice(2,4)}/20${v.slice(4)}`; 
-        if (v.length === 4) return `0${v[0]}/0${v[1]}/20${v.slice(2)}`; 
-        if (v.length === 5) { 
-            if (parseInt(v.slice(0,2)) > 12) return `${v.slice(0,2)}/0${v.slice(2,3)}/20${v.slice(3)}`; 
-            return `0${v.slice(0,1)}/${v.slice(1,3)}/20${v.slice(3)}`; 
-        }
-        return input;
-    };
-
-    ['rcCheckIn', 'rcCheckOut'].forEach(id => {
-        const el = document.getElementById(id);
-        if (el) {
-            el.addEventListener('blur', (e) => {
-                e.target.value = smartExpandDate(e.target.value.trim());
-            });
-        }
-    });
-
-    // Room Change Logic
-    let rcGuestId = null;
-    let rcGuestName = null;
-
-    window.openRoomChangeModal = (id) => {
-        // Tüm alanlar guestDirectory'deki (zaten yüklü, güvenilir) kayıttan
-        // okunur — onclick attribute'una serbest metin (misafir adı vb.)
-        // gömülmez (bkz. güvenlik denetimi: bu daha önce escape edilmeden
-        // veya yetersiz escape ile onclick içine yazılıyordu, stored XSS).
-        const guest = guestDirectory.find(g => g.id === id);
-        if (!guest) return;
-        const name = guest.name, currentRoom = guest.room === 'Pre-Arrival' ? '' : (guest.room || '');
-        const checkIn = guest.checkIn || '', checkOut = guest.checkOut || '', status = guest.status;
-
-        rcGuestId = id;
-        rcGuestName = name;
-        document.getElementById('rcGuestName').textContent = name;
-        document.getElementById('rcGuestNameInput').value = name;
-        document.getElementById('rcNewRoom').value = currentRoom;
-        document.getElementById('rcCheckIn').value = toDisplayDate(checkIn) || '';
-        document.getElementById('rcCheckOut').value = toDisplayDate(checkOut) || '';
-        const byEl = document.getElementById('rcBirthYear');
-        if (byEl) byEl.value = guest.birthYear || '';
-
-        const isPreArrivalBox = document.getElementById('rcIsPreArrival');
-        if (isPreArrivalBox) {
-            isPreArrivalBox.checked = (status === 'pre_arrival');
-            document.getElementById('rcNewRoom').disabled = isPreArrivalBox.checked;
-        }
-
-        document.getElementById('roomChangeModal').style.display = 'flex';
-        document.getElementById('roomChangeModal').style.alignItems = 'center';
-        document.getElementById('roomChangeModal').style.justifyContent = 'center';
-    };
-
-    window.closeRoomChangeModal = () => {
-        document.getElementById('roomChangeModal').style.display = 'none';
-        rcGuestId = null;
-        rcGuestName = null;
-    };
-
-    window.submitRoomChange = async () => {
-        const isPreArrivalBox = document.getElementById('rcIsPreArrival');
-        const isPreArrival = isPreArrivalBox ? isPreArrivalBox.checked : false;
-        const newRoomRaw = document.getElementById('rcNewRoom').value.trim();
-        const newName = document.getElementById('rcGuestNameInput').value.trim();
-
-        const rawCheckIn = document.getElementById('rcCheckIn').value.trim();
-        const rawCheckOut = document.getElementById('rcCheckOut').value.trim();
-
-        const checkInDate = toIsoDate(smartExpandDate(rawCheckIn));
-        const checkOutDate = toIsoDate(smartExpandDate(rawCheckOut));
-        const rcBirthYearRaw = (document.getElementById('rcBirthYear')?.value || '').trim();
-        // Doğum yılı burada (mevcut misafiri düzenlerken) OPSİYONEL bırakılır —
-        // özellik öncesi check-in yapılmış misafirleri düzenlemeyi
-        // engellememek için; yalnızca girilirse kaydedilir/doğrulanır.
-        const rcBirthYear = rcBirthYearRaw ? parseInt(rcBirthYearRaw, 10) : null;
-        if (rcBirthYearRaw && (!rcBirthYear || rcBirthYear < 1900 || rcBirthYear > new Date().getFullYear())) {
-            return showToast('Geçerli bir doğum yılı girin (veya alanı boş bırakın).', true);
-        }
-
-        if (!isPreArrival && !newRoomRaw) return showToast('Lütfen oda numarası girin.', true);
-        if (!newName) return showToast('Lütfen misafir adını girin.', true);
-        if (!rcGuestId || !rcGuestName) return;
-
-        const nameChanged = newName !== rcGuestName;
-
-        const newRoomForDir = isPreArrival ? '' : newRoomRaw;
-        const newRoomForLogs = isPreArrival ? 'Pre-Arrival' : newRoomRaw;
-
-        const btn = document.querySelector('#roomChangeModal button:last-child');
-        const originalText = btn.textContent;
-        btn.textContent = 'Saving...';
-        btn.disabled = true;
-
-        try {
-            await ensureGuestActivity(); // eski isimle eşleşen log/rezervasyonları okumak için
-            const rcNameLower = (rcGuestName || '').toLowerCase();
-
-            // 1. Update Guest Directory
-            const updates = {
-                room: newRoomForDir,
-                checkIn: checkInDate,
-                checkOut: checkOutDate,
-                lastUpdated: new Date().toISOString()
-            };
-            if (isPreArrival) updates.status = 'pre_arrival';
-            if (nameChanged) updates.name = newName;
-            if (rcBirthYear) updates.birthYear = rcBirthYear;
-
-            // Aynı merge akışındaki gibi (bkz. yukarısı): tek batch 500 işlem
-            // limitini aşabileceğinden ops toplanıp 450'lik parçalar halinde
-            // commit edilir.
-            const ops = [b => b.update(db.collection('guestDirectory').doc(rcGuestId), updates)];
-
-            // 2. Update Guest Logs (Issues) — match by the OLD name, then sync room/name
-            const gLogsToUpdate = guestLogs.filter(l => (l.guestName || '').toLowerCase() === rcNameLower);
-            gLogsToUpdate.forEach(log => {
-                const logUpdate = {};
-                if (log.room !== newRoomForLogs) logUpdate.room = newRoomForLogs;
-                if (nameChanged) logUpdate.guestName = newName;
-                if (Object.keys(logUpdate).length) {
-                    ops.push(b => b.update(db.collection('guestLogs').doc(log.id), logUpdate));
-                }
-            });
-
-            // 3. Update Reservations (Concierge) — match by the OLD name, then sync room/name
-            const gResToUpdate = reservations.filter(r => (r.guestName || '').toLowerCase() === rcNameLower);
-            gResToUpdate.forEach(res => {
-                const resUpdate = {};
-                if (res.room !== newRoomForLogs) resUpdate.room = newRoomForLogs;
-                if (nameChanged) resUpdate.guestName = newName;
-                if (Object.keys(resUpdate).length) {
-                    ops.push(b => b.update(db.collection('reservations').doc(res.id), resUpdate));
-                }
-            });
-
-            const CHUNK = 450;
-            for (let i = 0; i < ops.length; i += CHUNK) {
-                const b = db.batch();
-                ops.slice(i, i + CHUNK).forEach(applyOp => applyOp(b));
-                await b.commit();
-            }
-
-            showToast('Konaklama bilgileri güncellendi.');
-            closeRoomChangeModal();
-            activityLoaded = false; // isim/oda değişti → aktiviteyi ve rehberi tazele
-            await loadDirectory();
-        } catch (e) {
-            console.error(e);
-            showToast('Konaklama bilgileri güncellenemedi.', true);
-        } finally {
-            btn.textContent = originalText;
-            btn.disabled = false;
-        }
-    };
-
 });

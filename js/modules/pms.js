@@ -37,7 +37,7 @@
 
     PMS.lookup = async function (query) {
         const q = String(query || '').trim();
-        if (!PMS.enabled() || q.length < 2) return [];
+        if ((opts.enabled && !opts.enabled()) || !PMS.enabled() || q.length < 2) return [];
         const key = q.toLocaleLowerCase('tr-TR');
         const hit = cache.get(key);
         if (hit && hit.exp > Date.now()) return hit.results;
@@ -162,7 +162,7 @@
                 anchor = input;
                 clearTimeout(timer);
                 const q = input.value.trim();
-                if (!PMS.enabled() || q.length < 2) { hide(); return; }
+                if ((opts.enabled && !opts.enabled()) || !PMS.enabled() || q.length < 2) { hide(); return; }
                 timer = setTimeout(async () => {
                     const list = await PMS.lookup(q);
                     if (document.activeElement === input && input.value.trim() === q) render(list);
