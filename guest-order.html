@@ -163,20 +163,20 @@
         </button>
     </nav>
 
-    <!-- ══ Doğrulama (soyadı + doğum yılı) ══ -->
+    <!-- ══ Doğrulama (soyadı + doğum tarihi) ══ -->
     <div class="go-backdrop" id="goGateBackdrop"></div>
     <section class="go-sheet go-gate" id="goGate" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="goGateTitle">
         <div class="go-sheet-grip"></div>
         <div class="go-gate-hotel" id="goGateHotel"></div>
         <h2 class="go-gate-title" id="goGateTitle" data-i18n="guest.gate.title">Sizi tanıyalım</h2>
-        <p class="go-gate-sub" id="goGateSub" data-i18n-html="guest.gate.sub">Talep oluşturmak için rezervasyondaki <b>soyadınızı</b> ve <b>doğum yılınızı</b> doğrulayın.</p>
+        <p class="go-gate-sub" id="goGateSub" data-i18n-html="guest.gate.sub">Talep oluşturmak için rezervasyondaki <b>soyadınızı</b> ve <b>doğum tarihinizi</b> doğrulayın.</p>
         <div class="go-fld">
             <label for="goGateSurname" data-i18n="guest.gate.surname">Soyadı</label>
             <input type="text" id="goGateSurname" maxlength="60" placeholder="Örn. YILMAZ" data-i18n-ph="guest.gate.surnamePlaceholder" autocomplete="family-name" autocapitalize="characters" spellcheck="false">
         </div>
         <div class="go-fld">
-            <label for="goGateBirthYear" data-i18n="guest.gate.birthYear">Doğum yılı</label>
-            <input type="text" id="goGateBirthYear" maxlength="4" inputmode="numeric" pattern="[0-9]*" placeholder="Örn. 1990" data-i18n-ph="guest.gate.birthYearPlaceholder" autocomplete="bday-year">
+            <label for="goGateBirthDate" data-i18n="guest.gate.birthDate">Doğum tarihi</label>
+            <input type="date" id="goGateBirthDate" min="1900-01-01" autocomplete="bday" required>
         </div>
         <div class="go-gate-err" id="goGateErr" role="alert" aria-live="polite"></div>
         <button class="go-cta go-cta-block" id="goGateBtn"><span id="goGateBtnLabel" data-i18n="guest.gate.submit">Doğrula ve Devam Et</span></button>
@@ -250,11 +250,11 @@
     <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-functions.js" crossorigin="anonymous"></script>
     <script src="js/core/firebase-config.js"></script>
     <!-- Dil desteği: sözlükler motordan ÖNCE yüklenir (motor ilk çizimde okur) -->
-    <script src="js/i18n/tr.js?v=20261111e"></script>
-    <script src="js/i18n/en.js?v=20261111e"></script>
+    <script src="js/i18n/tr.js?v=20261204c"></script>
+    <script src="js/i18n/en.js?v=20261204c"></script>
     <script src="js/core/i18n.js"></script>
     <script src="js/core/service-icons.js?v=20261111e"></script>
-    <script src="js/modules/guest-order.js?v=20261204a"></script>
+    <script src="js/modules/guest-order.js?v=20261204c"></script>
 </body>
 
 </html>

@@ -179,15 +179,12 @@ document.addEventListener('DOMContentLoaded', () => {
         listEl.innerHTML = filtered.map(g => {
             const missingDates = (g.status === 'in_house' || g.status === 'pre_arrival') && (!g.checkIn || !g.checkOut);
             const dateAlert = missingDates ? `<span style="font-size:9px; background:#ef4444; color:white; padding:2px 6px; border-radius:4px; margin-left:8px; font-weight:bold;">Tarih Eksik</span>` : '';
-            // Doğum yılı olmayan bir konaklayan misafir QR self-servis sayfasında
-            // kendi kimliğiyle doğrulanamaz (bkz. verifyGuestIdentity) — resepsiyonu
-            // hızlıca tamamlamaya yönlendiren aynı stildeki uyarı rozeti.
-            const missingBirthYear = g.status === 'in_house' && !g.birthYear;
-            const birthYearAlert = missingBirthYear ? `<span style="font-size:9px; background:#f59e0b; color:white; padding:2px 6px; border-radius:4px; margin-left:8px; font-weight:bold;">Doğum Yılı Eksik</span>` : '';
+            const missingBirthDate = g.status === 'in_house' && !hasBirthDate(g);
+            const birthDateAlert = missingBirthDate ? `<span style="font-size:9px; background:#f59e0b; color:white; padding:2px 6px; border-radius:4px; margin-left:8px; font-weight:bold;">QR için doğum tarihi eksik</span>` : '';
             return `
             <div class="guest-card ${currentGuestId === g.id ? 'active' : ''} ${missingDates ? 'missing-dates' : ''}" onclick="viewGuestDetail('${g.id}')">
                 <div class="guest-card-header">
-                    <span class="guest-card-name">${esc(g.name)}${dateAlert}${birthYearAlert}</span>
+                    <span class="guest-card-name">${esc(g.name)}${dateAlert}${birthDateAlert}</span>
                     <span class="guest-card-status ${g.status === 'in_house' ? 'status-in-house' : (g.status === 'pre_arrival' ? 'status-arrival' : 'status-checked-out')}">
                         ${g.status === 'in_house' ? 'Konaklayan' : (g.status === 'pre_arrival' ? 'Bekleyen' : 'Çıkış yaptı')}
                     </span>
@@ -254,7 +251,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     <div class="guest-contact">
                         ${facts.map(([key, label]) => `<div><b>${label}</b> ${esc(guest[key])}</div>`).join('')}
                     </div>
-                    ${(!guest.birthYear && guest.status === 'in_house') ? `<div class="profile-warn">${crmIc('alert')} Doğum yılı eksik — misafir QR ekranında kimliğini doğrulayamaz.</div>` : ''}
+                    ${(!hasBirthDate(guest) && guest.status === 'in_house') ? `<div class="profile-warn">${crmIc('alert')} QR girişi için Düzenle bölümünden tam doğum tarihini girin.</div>` : ''}
                 </div>
                 <!-- Buton hiyerarşisi: tek birincil eylem (Giriş/Çıkış), diğerleri
                      nötr; Sil yıkıcı ama sessiz. Eskiden turuncu/gri/mor/kırmızı
@@ -570,6 +567,13 @@ document.addEventListener('DOMContentLoaded', () => {
         return /^\d{4}-\d\d-\d\d(?:T|$)/.test(raw) ? raw.slice(0, 10) : '';
     }
 
+    function hasBirthDate(guest) {
+        const iso = dateValue(guest.birthDate);
+        if (!iso || iso < '1900-01-01' || iso > today()) return false;
+        const date = new Date(iso + 'T00:00:00Z');
+        return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === iso;
+    }
+
     function addDays(iso, nights) {
         const date = new Date(iso + 'T00:00:00Z');
         date.setUTCDate(date.getUTCDate() + nights);
@@ -639,8 +643,6 @@ document.addEventListener('DOMContentLoaded', () => {
         field('Status').value = guest?.status || 'in_house';
         field('Status').disabled = guest?.status === 'checked_out';
         field('BirthDate').max = today();
-        field('YearRequired').hidden = !!editing;
-        field('BirthYear').required = !editing;
         fillProfile(guest || {});
         modal.style.display = 'flex';
         form.querySelector('.modal-body').scrollTop = 0;

@@ -55,7 +55,8 @@ service cloud.firestore {
     function ownsActiveStay(order, creating) {
       let s = get(/databases/$(database)/documents/verifiedGuestSessions/$(request.auth.uid)).data;
       let g = get(/databases/$(database)/documents/guestDirectory/$(s.guestId)).data;
-      return order.tenantId == s.tenantId && order.guestId == s.guestId
+      return s.get('verifiedBy', '') == 'birthDate'
+        && order.tenantId == s.tenantId && order.guestId == s.guestId
         && order.stayId == s.stayId && s.stayId is string && s.stayId.size() > 0
         && request.time < s.expiresAt
         && g.tenantId.trim().lower() == s.tenantId
