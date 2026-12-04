@@ -1504,6 +1504,125 @@ async function verifiedStay(tx, uid, tenant) {
   return { session, guest };
 }
 
+// Validate the complete basket against the live catalog in one transaction.
+// Firestore rules cannot iterate over 20 items and their modifiers within
+// the expression budget. Only legacy single-item writes use the direct path.
+exports.createGuestRequest = onCall({ region: REGION }, async request => {
+  const uid = request.auth?.uid;
+  if (!uid) throw new HttpsError('unauthenticated', 'Giriş gerekli.');
+  const { tenant, stayId, orderId, items, currency, showPrices } = request.data || {};
+  const invalid = () => { throw new HttpsError('invalid-argument', 'Sepeti kontrol edin.'); };
+  const claim = request.auth.token?.tenantId;
+  if (claim != null && claim !== tenant) throw new HttpsError('permission-denied', 'Otel eşleşmedi.');
+  if (typeof orderId !== 'string' || !/^[a-zA-Z0-9]{20}$/.test(orderId) ||
+      !Array.isArray(items) || !items.length || items.length > 20) invalid();
+  const clip = (value, max) => String(value || '').slice(0, max);
+  const ref = db.collection('guestOrders').doc(orderId);
+  return db.runTransaction(async tx => {
+    const { session, guest } = await verifiedStay(tx, uid, tenant);
+    if (session.stayId !== stayId || session.room.includes('/')) invalid();
+    const previous = (await tx.get(ref)).data();
+    if (previous) {
+      if (previous.sessionUid !== uid || previous.stayId !== stayId || previous.tenantId !== tenant) invalid();
+      return { id: ref.id };
+    }
+    const access = await tx.get(db.collection('roomAccess').doc(tenant + '__' + session.room));
+    if (access.data()?.open === false) throw new HttpsError('failed-precondition', 'Oda kapalı.');
+    const lines = [];
+    for (const item of items) {
+      const id = item?.catalogId;
+      if (typeof id !== 'string' || !id || id.includes('/')) invalid();
+      const product = (await tx.get(db.collection('requestCatalog').doc(id))).data();
+      if (!product || product.tenantId !== tenant || product.active === false || !product.name) invalid();
+      const category = clip(product.category, 60);
+      const department = clip(String(product.department || '').trim() || orderBridge.deptByCat(category) || category, 60);
+      if (lines.length && !orderBridge.sameDept(lines[0].department, department)) invalid();
+      const maxQty = Math.min(10, Math.max(0, Number(product.maxQty) || 0));
+      if (!Number.isInteger(item.qty) || item.qty < 1 || item.qty > (maxQty || 10)) invalid();
+      const option = clip(item.option, 60);
+      const choice = (product.options || []).find(o => clip(String(o?.name || o).trim(), 60) === option);
+      if (product.options?.length && !choice) invalid();
+      if (!Array.isArray(item.modifiers) || item.modifiers.length > 10) invalid();
+      const seen = new Set();
+      const modifiers = item.modifiers.map(m => {
+        const mod = (product.modifiers || []).find(x => clip(String(x.name || '').trim(), 60) === m?.name);
+        if (!mod || seen.has(m.name)) invalid();
+        seen.add(m.name);
+        const type = mod.type === 'extra' ? 'extra' : 'remove';
+        const limit = type === 'extra' ? Math.min(10, Number(mod.maxQty) || 1) : 1;
+        if (!Number.isInteger(m.qty) || m.qty < 1 || m.qty > limit) invalid();
+        return { name: m.name, type, qty: m.qty, priceDelta: Number(mod.priceDelta) || 0 };
+      });
+      const extras = modifiers.reduce((sum, m) => sum + m.qty * m.priceDelta, 0);
+      const price = Math.max(0, (Number(product.price) || 0) + (Number(choice?.priceDelta) || 0) + extras);
+      if (!Number.isFinite(item.price) || price > 1000000 || Math.abs(price - item.price) > 0.001) invalid();
+      lines.push({
+        id: 'i' + lines.length + '_' + ref.id, catalogId: id, name: clip(product.name, 120),
+        category, department, icon: clip(product.icon || '🛎️', 8), status: 'pending',
+        price, qty: item.qty, maxQty, option, modifiers, note: clip(item.note, 160),
+        preferredTime: clip(item.preferredTime, 10), transferFrom: clip(item.transferFrom, 80),
+        transferTo: clip(item.transferTo, 80), transferDate: clip(item.transferDate, 10),
+        transferTime: clip(item.transferTime, 5),
+        etaMin: Math.max(0, Math.min(1440, Number(item.etaMin) || 0)),
+        etaMax: Math.max(0, Math.min(1440, Number(item.etaMax) || 0))
+      });
+    }
+    const now = Date.now();
+    const timestamp = admin.firestore.FieldValue.serverTimestamp();
+    tx.set(ref, {
+      tenantId: tenant, room: session.room, guestId: session.guestId, stayId,
+      guestName: guest.name || '', sessionUid: uid, status: 'pending',
+      items: lines, itemCount: lines.length, currency: clip(currency, 12) || '₺',
+      showPrices: showPrices === true, total: lines.reduce((sum, line) => sum + line.price * line.qty, 0),
+      statusLog: [{ status: 'pending', at: now, by: 'guest' }],
+      createdAt: timestamp, createdAtMs: now, updatedAt: timestamp
+    });
+    return { id: ref.id };
+  });
+});
+
+// Roommates can follow requests. Keep personal details, notes, folios and
+// mutation rights on the original verified stay.
+exports.getRoommateOrders = onCall({ region: REGION }, async request => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'Giriş gerekli.');
+  const tenant = request.data?.tenant;
+  return db.runTransaction(async tx => {
+    const { session } = await verifiedStay(tx, request.auth.uid, tenant);
+    if (session.stayId !== request.data.stayId) {
+      throw new HttpsError('permission-denied', 'Konaklama değişti.');
+    }
+    const rooms = [session.room];
+    if (String(Number(session.room)) === session.room) rooms.push(Number(session.room));
+    const directory = db.collection('guestDirectory').where('tenantId', '==', tenant);
+    const occupants = [];
+    for (const room of rooms) {
+      const snapshot = await tx.get(directory.where('room', '==', room));
+      occupants.push(...snapshot.docs);
+    }
+    const orders = [];
+    for (const occupant of occupants) {
+      const peer = occupant.data();
+      if (occupant.id === session.guestId || !peer.activeStayId || !inHouse(peer)) continue;
+      const matches = await tx.get(db.collection('guestOrders')
+        .where('tenantId', '==', tenant).where('stayId', '==', peer.activeStayId));
+      for (const doc of matches.docs) {
+        const order = doc.data();
+        if (order.guestId !== occupant.id || String(order.room) !== session.room) continue;
+        orders.push({
+          id: doc.id, shared: true, status: order.status || 'pending',
+          createdAtMs: order.createdAt?.toMillis?.() || order.createdAtMs || 0,
+          items: (order.items || []).map(item => ({
+            name: item.name || '', qty: item.qty || 1, status: item.status || order.status || 'pending',
+            department: item.department || '', category: item.category || '',
+            icon: item.icon || '', etaMin: item.etaMin || 0, etaMax: item.etaMax || 0
+          }))
+        });
+      }
+    }
+    return { orders };
+  });
+});
+
 async function requireOrderStay(tx, uid, order) {
   const { session } = await verifiedStay(tx, uid, order.tenantId);
   if (session.guestId !== order.guestId || session.stayId !== order.stayId) {

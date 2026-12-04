@@ -301,7 +301,8 @@
         'Temizlik': 'Housekeeping', 'Konfor': 'Housekeeping', 'Kat Hizmetleri': 'Housekeeping',
         'Yiyecek & İçecek': 'Yiyecek & İçecek', 'Yiyecek-İçecek': 'Yiyecek & İçecek', 'Oda Servisi': 'Yiyecek & İçecek',
         'Teknik': 'Engineering', 'Teknik Servis': 'Engineering',
-        'Resepsiyon': 'Front Desk', 'Front Office': 'Front Desk', 'Concierge': 'Concierge'
+        'Resepsiyon': 'Front Desk', 'Front Office': 'Front Desk', 'Front Desk': 'Front Desk',
+        'Ön Büro': 'Front Desk', 'Mutfak': 'Yiyecek & İçecek', 'Concierge': 'Concierge'
     };
     function deptOf(item) {
         const explicit = String((item && item.department) || '').trim();
@@ -325,11 +326,67 @@
     function itemDeptKey(item) { return deptKindKey(deptOf(item)); }
 
     // ── Cart persistence ───────────────────────────────────────
-    function loadCart() {
-        try { cart = JSON.parse(localStorage.getItem(CART_KEY)) || []; } catch (e) { cart = []; }
-        if (!Array.isArray(cart)) cart = [];
+    let otherCarts = [];
+    const allLines = () => cart.concat(...otherCarts);
+    const department = item => deptOf(item) || String(item.category || t('common.other')).trim();
+    function basketKey(item) {
+        const name = department(item);
+        return (typeof canonicalDept === 'function' ? canonicalDept(name) : name).toLocaleLowerCase('tr-TR');
     }
-    function saveCart() { try { localStorage.setItem(CART_KEY, JSON.stringify(cart)); } catch (e) {} }
+    function loadCart() {
+        let saved;
+        try { saved = JSON.parse(localStorage.getItem(CART_KEY)); } catch (_) {}
+        const groups = new Map();
+        for (const line of Array.isArray(saved) ? saved : []) {
+            if (!line) continue;
+            const key = basketKey(line);
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(line);
+        }
+        otherCarts = Array.from(groups.values());
+        cart = otherCarts.shift() || [];
+    }
+    function saveCart() {
+        if (!cart.length) cart = otherCarts.shift() || [];
+        try { localStorage.setItem(CART_KEY, JSON.stringify(allLines())); } catch (_) {}
+    }
+    function selectBasket(item) {
+        if (sending) return false;
+        const key = basketKey(item);
+        if (!cart.length || basketKey(cart[0]) === key) return true;
+        const index = otherCarts.findIndex(lines => basketKey(lines[0]) === key);
+        if (index < 0) toast(I18n.lang() === 'tr'
+            ? 'Bu departman için ayrı sepet açıldı. Diğer sepetiniz saklandı.'
+            : 'A separate basket was opened for this department. Your other basket is saved.');
+        const next = index < 0 ? [] : otherCarts.splice(index, 1)[0];
+        otherCarts.push(cart);
+        cart = next;
+        return true;
+    }
+    function renderBaskets() {
+        const bar = $('goBaskets');
+        bar.hidden = !otherCarts.length;
+        bar.style.display = bar.hidden ? 'none' : 'flex';
+        bar.replaceChildren();
+        if (bar.hidden) return;
+        for (const lines of [cart, ...otherCarts]) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.style.flex = '1 0 auto';
+            button.classList.toggle('active', lines === cart);
+            button.setAttribute('aria-pressed', String(lines === cart));
+            button.textContent = (DEPT_KIND_DEFS[itemDeptKey(lines[0])]?.label || department(lines[0])) + ' · ' + lines.length;
+            button.onclick = () => {
+                if (!selectBasket(lines[0])) return;
+                saveCart();
+                pruneCart();
+                renderCartUI();
+                renderCart();
+            };
+            bar.append(button);
+        }
+    }
+    let sending = false;
     const cartCount = () => cart.reduce((n, l) => n + (l.qty || 0), 0);
 
     // ── Verification / guest name ──────────────────────────────
@@ -813,7 +870,10 @@
         if (name === 'home') renderHome();
         if (name === 'services') renderServices();
         if (name === 'cart') renderCart();
-        if (name === 'orders' && !opts.keepTrack) showOrderList();
+        if (name === 'orders' && !opts.keepTrack) {
+            showOrderList();
+            if (activeStay) refreshRoom(activeStay);
+        }
         if (name === 'profile') { stayData = null; renderProfile(); loadStay(); }
         updateCartPill();
         renderLive();
@@ -945,9 +1005,26 @@
             <div class="go-listcard" id="goProfHelp">
                 ${callRowHtml()}
                 ${rowBtnHtml('data-open="info"', icon('info', 18, 1.9), t('guest.info.title'), '')}
+                ${!DEMO && stayReady ? rowBtnHtml('id="goLogout"', '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5"/></svg>', I18n.lang() === 'tr' ? 'Çıkış yap' : 'Sign out', '') : ''}
                 <a class="go-row" href="legal/kvkk-aydinlatma" target="_blank" rel="noopener"><span class="go-row-ic">${icon('shield', 18, 1.9)}</span><span class="go-row-main"><span class="go-row-tl">${esc(t('guest.home.legal'))}</span></span><span class="go-row-end">${icon('chev', 18)}</span></a>
             </div>`;
         // Dil değişimi sayfayı yeniler (bkz. js/core/i18n.js).
+        const logout = $('goLogout');
+        if (logout) logout.onclick = async () => {
+            const stay = activeStay;
+            logout.disabled = true;
+            try {
+                const ref = db.collection('verifiedGuestSessions').doc(stay.u);
+                await db.runTransaction(async tx => {
+                    const session = (await tx.get(ref)).data();
+                    if (session?.stayId === stay.stayId && session.expiresAt.toMillis() === stay.e) tx.delete(ref);
+                });
+                if (activeStay === stay) endStay();
+            } catch (_) {
+                logout.disabled = false;
+                toast(I18n.lang() === 'tr' ? 'Çıkış yapılamadı. Bağlantınızı kontrol edin.' : 'Sign out failed. Check your connection.', true);
+            }
+        };
         const lb = $('goLangBar');
         if (lb) lb.onclick = e => { const b = e.target.closest('[data-lang]'); if (b && b.dataset.lang !== I18n.lang()) I18n.setLang(b.dataset.lang); };
         const hp = $('goProfHelp');
@@ -1401,7 +1478,7 @@
     function itemHtml(item) {
         const av = availInfo(item);
         const tags = itemTags(item, av, false);
-        const line = cart.find(l => l.catalogId === item.id);
+        const line = allLines().find(l => l.catalogId === item.id);
         return `<div class="go-item ${av.available ? '' : 'go-item-unavail'}" data-id="${esc(item.id)}" data-open-item="${esc(item.id)}">
             <div class="go-item-ic" aria-hidden="true">${itemIcon(item)}</div>
             <div class="go-item-main">
@@ -1475,7 +1552,7 @@
     function openItemSheet(id) {
         const item = catalog.find(i => i.id === id); if (!item) return;
         const av = availInfo(item);
-        const line = cart.find(l => l.catalogId === id);
+        const line = allLines().find(l => l.catalogId === id);
         sheetItemId = id;
         sheetQty = line && line.qty > 0 ? line.qty : 1;
         sheetOption = line ? (line.option || '') : '';
@@ -1616,6 +1693,7 @@
         }
         if (addB) addB.onclick = () => confirmItemSheet(item);
         const rmB = $('goShRemove'); if (rmB) rmB.onclick = () => {
+            if (!selectBasket(item)) return;
             cart = cart.filter(l => l.catalogId !== id);
             saveCart(); renderCartUI(); refreshItemRow(id); if (currentTab === 'cart') renderCart(); closeItemSheet(); toast(t('guest.item.removed'));
         };
@@ -1665,6 +1743,7 @@
             time = ($('goShTime') && $('goShTime').value || '').slice(0, 10);
             if (!time) { toast(t('guest.item.pickTime'), true); return; }
         }
+        if (!selectBasket(item)) return;
         let line = cart.find(l => l.catalogId === item.id);
         if (!line) {
             if (cart.length >= MAX_DISTINCT) { toast(t('guest.item.maxDistinct', { n: MAX_DISTINCT }), true); return; }
@@ -1700,7 +1779,7 @@
         if (!rows.length) return;
         const item = catalog.find(i => i.id === id); if (!item) return;
         const av = availInfo(item);
-        const line = cart.find(l => l.catalogId === id);
+        const line = allLines().find(l => l.catalogId === id);
         rows.forEach(r => { r.innerHTML = itemAction(item, av, line); });
     }
 
@@ -1710,7 +1789,7 @@
     function changeQty(catalogId, delta) {
         const item = catalog.find(i => i.id === catalogId); if (!item) return;
         if (delta > 0) { const av = availInfo(item); if (!av.available) { toast(t('guest.services.onlyBetween', { window: av.window }), true); return; } }
-        let line = cart.find(l => l.catalogId === catalogId);
+        let line = allLines().find(l => l.catalogId === catalogId);
         // Seçenekli bir kalem sepette henüz yoksa doğrudan eklenemez — önce
         // seçim yapılmalı (ör. ana ekrandaki "Hızlı İşlemler" kısayolu bu
         // yoldan geçer). Sepette zaten bir satır varsa (seçim yapılmış)
@@ -1720,6 +1799,7 @@
         // halde "Hızlı İşlemler" kısayolu bu zorunlu alanları hiç sormadan
         // sepete ekleyebilirdi.
         if (!line && delta > 0 && (hasOptions(item) || hasModifiers(item) || isTransferItem(item) || isConciergeItem(item))) { openItemSheet(catalogId); return; }
+        if ((!line && delta <= 0) || !selectBasket(item)) return;
         if (!line && delta > 0) {
             if (cart.length >= MAX_DISTINCT) { toast(t('guest.item.maxDistinct', { n: MAX_DISTINCT }), true); return; }
             line = { catalogId, name: item.name, category: item.category || t('common.other'), icon: item.icon || '🛎️',
@@ -1738,7 +1818,7 @@
         refreshItemRow(catalogId);
         renderCartUI();
         if (currentTab === 'cart') renderCart();
-        if (delta > 0) { buzz(10); if (cartCount() === 1) toast(t('guest.item.addedShort')); }
+        if (delta > 0) { buzz(10); if (!otherCarts.length && cartCount() === 1) toast(t('guest.item.addedShort')); }
     }
 
     // Sepet satırındaki fiyat dökümü (taban + seçenek farkı + özelleştirme
@@ -1765,12 +1845,12 @@
     function renderCartUI() { updateCartPill(); }
     function updateCartPill() {
         const pill = $('goCartPill'); if (!pill) return;
-        const n = cartCount();
+        const n = allLines().reduce((count, line) => count + line.qty, 0);
         const show = n > 0 && (currentTab === 'home' || currentTab === 'services');
         pill.hidden = !show;
         if (show) {
             $('goPillBadge').textContent = n;
-            const tp = $('goPillTotal'); const tot = cartTotal();
+            const tp = $('goPillTotal'); const tot = allLines().reduce((sum, line) => sum + priceOf(line) * line.qty, 0);
             tp.textContent = (pricesOn() && tot) ? fmtPrice(tot) : '';
             pill.setAttribute('aria-label', t('guest.cart.view') + ' · ' + t('guest.cart.countLabel', { n: n }));
         }
@@ -1791,6 +1871,7 @@
         return det;
     }
     function renderCart() {
+        renderBaskets();
         const wrap = $('goCartList'), foot = $('goCartFoot'); if (!wrap) return;
         $('goCartClear').hidden = !cart.length;
         if (!cart.length) {
@@ -1851,6 +1932,7 @@
             <p class="go-cart-note">${esc(t('guest.cart.note'))}</p>`;
         wrap.innerHTML = lines + summary;
         wrap.onclick = e => {
+            if (sending) return;
             const del = e.target.closest('[data-del]'); if (del) { cart.splice(+del.dataset.del, 1); saveCart(); renderCartUI(); renderCart(); refreshAllItemRows(); return; }
             const ci = e.target.closest('[data-cinc]'); if (ci) return bumpLine(+ci.dataset.cinc, +1);
             const cd = e.target.closest('[data-cdec]'); if (cd) return bumpLine(+cd.dataset.cdec, -1);
@@ -1864,6 +1946,7 @@
         };
     }
     function bumpLine(i, delta) {
+        if (sending) return;
         const l = cart[i]; if (!l) return;
         if (delta > 0 && l.qty >= lineMax(l)) { toast(capMsg(l), true); return; }
         l.qty = Math.max(0, l.qty + delta);
@@ -1877,9 +1960,12 @@
     // ════════════════════════════════════════════════════════════
     //  GÖNDERİM
     // ════════════════════════════════════════════════════════════
-    function cooldownLeft() {
-        let until = 0; try { until = parseInt(localStorage.getItem(COOLDOWN_KEY) || '0', 10); } catch (e) {}
-        return Math.max(0, until - Date.now());
+    function cooldowns() {
+        try {
+            const saved = JSON.parse(localStorage.getItem(COOLDOWN_KEY));
+            if (Array.isArray(saved)) return new Map(saved.filter(([, until]) => until > Date.now()));
+        } catch (_) {}
+        return new Map();
     }
     // Yanıt bekleyen talep sınırı. Eskiden TEK bir bekleyen talep bile yeni
     // talebi engelliyordu: sabah istenen havlu henüz üstlenilmediyse misafir
@@ -1888,14 +1974,19 @@
     // Kötüye kullanıma karşı asıl koruma gönderim arası bekleme (COOLDOWN_MS)
     // ve sunucudaki pencere sınırıdır (onGuestOrderCreate).
     const MAX_OPEN_PENDING = 3;
-    function hasPending() { return myOrders.filter(o => o.status === 'pending').length >= MAX_OPEN_PENDING; }
+    function hasPending() { return myOrders.filter(o => !o.shared && o.status === 'pending').length >= MAX_OPEN_PENDING; }
 
     function submitOrder() {
         // Gönderimden hemen önce: sunulmayan kalem varsa çıkar ve misafir
         // güncel sepeti görsün diye dur.
         if (pruneCart()) { renderCart(); return; }
-        if (!cart.length || !sessionUid) return;
-        const cd = cooldownLeft();
+        if (sending || !cart.length || !sessionUid) return;
+        if (cart.some(line => basketKey(line) !== basketKey(cart[0]))) {
+            toast(t('guest.cart.failed'), true);
+            return;
+        }
+        const group = basketKey(cart[0]);
+        const cd = (cooldowns().get(group) || 0) - Date.now();
         if (cd > 0) { toast(t('guest.cart.tooFast', { n: Math.ceil(cd / 1000) }), true); return; }
         if (hasPending()) { toast(t('guest.cart.pendingExists', { n: MAX_OPEN_PENDING }), true); showTab('orders'); return; }
         if (!isVerified()) { openGate(); return; }
@@ -1916,11 +2007,12 @@
             }
         }
 
+        sending = true;
         const btn = $('goSubmit'); btn.disabled = true; $('goSubmitLabel').textContent = t('common.sending');
         const items = cart.map((l, idx) => ({
             id: 'i' + idx + '_' + Date.now().toString(36),
             catalogId: l.catalogId || '', name: String(l.name || '').slice(0, 120), category: String(l.category || '').slice(0, 60),
-            icon: String(l.icon || '🛎️').slice(0, 8), department: String(l.department || '').slice(0, 60),
+            icon: String(l.icon || '🛎️').slice(0, 8), department: department(l).slice(0, 60),
             price: priceOf(l), qty: Math.min(lineMax(l), Math.max(1, l.qty || 1)),
             note: String(l.note || '').slice(0, 160), preferredTime: String(l.preferredTime || '').slice(0, 10),
             option: String(l.option || '').slice(0, 60),
@@ -1940,49 +2032,47 @@
         const submittedStay = activeStay;
         const done = (id) => {
             if (submittedStay !== activeStay) return;
-            try { localStorage.setItem(COOLDOWN_KEY, String(Date.now() + COOLDOWN_MS)); } catch (e) {}
-            cart = []; saveCart(); renderCartUI();
+            sending = false;
+            const limits = cooldowns();
+            limits.set(group, Date.now() + COOLDOWN_MS);
+            try { localStorage.setItem(COOLDOWN_KEY, JSON.stringify([...limits])); } catch (_) {}
+            cart = []; saveCart(); renderCartUI(); refreshAllItemRows();
             btn.disabled = false; $('goSubmitLabel').textContent = t('guest.cart.submit');
             toast((DEMO ? t('guest.cart.submittedDemo') : t('guest.cart.submitted'))); buzz([40, 30, 40]);
-            trackingId = id; showTab('orders'); openTracking(id);
+            showTab('orders');
+            if (myOrders.some(order => order.id === id)) openTracking(id);
+            else awaitingOrderId = id;
         };
         const fail = (err) => {
             if (submittedStay !== activeStay) return;
+            sending = false;
             const code = (err && err.code) || '';
             console.error('submit failed', code, err);
             btn.disabled = false; $('goSubmitLabel').textContent = t('guest.cart.submit');
-            // permission-denied = sunucudaki doğrulanmış oturum artık bu anonim
-            // UID'ye ait değil (UID döndü ya da misafir çıkış yaptı). Genel
-            // "tekrar deneyin" mesajı burada ÇIKMAZ SOKAK: tekrar denemek asla
-            // çalışmaz. Doğrulamayı sıfırlayıp kapıyı açarız — sepet korunur.
-            if (code === 'permission-denied') {
-                endStay();
-                toast(t('guest.gate.expired'), true);
-                openGate();
-                return;
+            // Only the session listener and expiry timer determine sign-out.
+            const tr = I18n.lang() === 'tr';
+            if (code === 'functions/failed-precondition') {
+                toast(tr ? 'Oda taleplere kapalı. Lütfen resepsiyonla görüşün.' : 'Room requests are closed. Please contact reception.', true);
+            } else if (code === 'functions/invalid-argument') {
+                toast(tr ? 'Sepetteki ürünleri ve fiyatları kontrol edip tekrar deneyin.' : 'Check the items and prices in your basket and try again.', true);
+            } else {
+                toast(t('guest.cart.failed'), true);
             }
-            toast(t('guest.cart.failed'), true);
         };
 
         if (DEMO) { const id = 'demo' + Date.now().toString(36); saveDemoOrder({ id, room: ROOM, guestName, items, itemCount: items.length, total, currency: config.currency, showPrices: pricesOn(), createdAtMs: Date.now() }); loadDemoOrders(); done(id); return; }
 
-        db.collection('guestOrders').add({
-            // sessionUid CANLI oturumdan okunur (önbelleğe alınmış değişkenden
-            // değil): firestore.rules `sessionUid == request.auth.uid` şartını
-            // koşuyor, dolayısıyla yazımın tam o andaki UID ile eşleşmesi
-            // gerekir — arada anonim oturum yenilenmiş olabilir.
-            tenantId: TENANT, room: ROOM, guestName: guestName || '', sessionUid: currentUid(),
-            guestId: activeStay.guestId, stayId: activeStay.stayId,
-            status: 'pending', items, itemCount: items.length, total, currency: config.currency || '₺', showPrices: pricesOn(),
-            statusLog: [{ status: 'pending', at: Date.now(), by: 'guest' }],
-            createdAt: firebase.firestore.FieldValue.serverTimestamp(),
-            // tsMs() serverTimestamp henüz çözülmemişken (yerel pending-write
-            // snapshot'ında createdAt null gelir) createdAtMs'e düşer — bu alan
-            // olmadan yeni sipariş epoch(1970) sayılıp listenin EN ESKİSİ gibi
-            // sıralanıyordu, ta ki sunucu zaman damgası gelene kadar.
-            createdAtMs: Date.now(),
-            updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-        }).then(ref => done(ref.id)).catch(fail);
+        // Keep the same document ID when retrying an identical basket after
+        // a lost response. A changed basket gets a new ID.
+        const signature = JSON.stringify(items.map(({ id, ...line }) => line));
+        if (cart[0].submission?.signature !== signature) {
+            cart[0].submission = { signature, id: db.collection('guestOrders').doc().id };
+            saveCart();
+        }
+        fns.httpsCallable('createGuestRequest')({
+            tenant: TENANT, stayId: submittedStay.stayId, orderId: cart[0].submission.id,
+            items, currency: config.currency, showPrices: pricesOn()
+        }).then(result => done(result.data.id)).catch(fail);
     }
 
     // ════════════════════════════════════════════════════════════
@@ -1991,7 +2081,45 @@
     function tsMs(o) { const c = o.createdAt; return (c && c.toMillis) ? c.toMillis() : (o.createdAtMs || 0); }
     function activeOrder() { return myOrders.filter(o => o.status !== 'completed' && o.status !== 'cancelled')[0] || null; }
 
+    let ownOrders = [], sharedOrders = [], roomTimer = null, refreshingStay = null;
+    let awaitingOrderId = null;
+    function mergeOrders() {
+        myOrders = ownOrders.concat(sharedOrders).sort((a, b) => tsMs(b) - tsMs(a));
+        onOrdersChanged();
+    }
+    async function refreshRoom(stay) {
+        if (activeStay !== stay || !stayReady || refreshingStay === stay) return;
+        clearTimeout(roomTimer);
+        refreshingStay = stay;
+        try {
+            if (!document.hidden) {
+                const result = await fns.httpsCallable('getRoommateOrders')({ tenant: TENANT, stayId: stay.stayId });
+                if (activeStay !== stay) return;
+                if (JSON.stringify(sharedOrders) !== JSON.stringify(result.data.orders)) {
+                    sharedOrders = result.data.orders;
+                    mergeOrders();
+                }
+            }
+        } catch (err) {
+            if (activeStay !== stay) return;
+            console.warn('Room orders unavailable', err.code);
+            sharedOrders = [];
+            mergeOrders();
+        }
+        if (refreshingStay === stay) refreshingStay = null;
+        if (activeStay === stay) roomTimer = setTimeout(() => refreshRoom(stay), 30000);
+    }
+
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && activeStay) refreshRoom(activeStay);
+    });
+
     function resetStay() {
+        refreshingStay = null;
+        awaitingOrderId = null;
+        clearTimeout(roomTimer);
+        ownOrders = [];
+        sharedOrders = [];
         clearTimeout(expiryTimer);
         if (sessionUnsub) sessionUnsub();
         sessionUnsub = null;
@@ -2006,6 +2134,8 @@
         stayState = 'idle';
         guestName = '';
         cart = [];
+        otherCarts = [];
+        sending = false;
         recomputeKeys();
         $('goSubmit').disabled = false;
         $('goSubmitLabel').textContent = t('guest.cart.submit');
@@ -2066,6 +2196,7 @@
             if (stay.e <= Date.now()) { endStay(); return; }
             if (!stayReady) {
                 stayReady = true;
+                refreshRoom(stay);
                 try { localStorage.setItem(VERIFY_KEY, JSON.stringify(stay)); } catch (e) {}
                 loadCart();
                 if (identity) {
@@ -2077,8 +2208,12 @@
                 if (currentTab === 'profile') loadStay();
                 if (currentTab === 'cart') renderCart();
             }
-            myOrders = snap.docs.map(d => Object.assign({ id: d.id }, d.data())).sort((a, b) => tsMs(b) - tsMs(a));
-            onOrdersChanged();
+            ownOrders = snap.docs.map(d => ({ ...d.data(), id: d.id, shared: false }));
+            mergeOrders();
+            if (awaitingOrderId && ownOrders.some(order => order.id === awaitingOrderId)) {
+                if (currentTab === 'orders' && !trackingId) openTracking(awaitingOrderId);
+                awaitingOrderId = null;
+            }
         }, err => {
             if (activeStay !== stay) return;
             console.error('orders listen', err);
@@ -2235,6 +2370,7 @@
                 <span class="go-stic go-st-${esc(o.status)}">${statusIcon(o.status, 20)}</span>
                 <span class="go-ocard-main">
                     <span class="go-ocard-tl">${esc(names)}</span>
+                    ${o.shared ? '<small>' + (I18n.lang() === 'tr' ? 'Oda arkadaşı · Salt okunur' : 'Roommate · Read only') + '</small>' : ''}
                     <span class="go-ocard-sub"><span class="go-statepill go-st-${esc(o.status)}">${esc(st.label)}</span>${when ? `<span>${esc(when)}</span>` : ''}</span>
                     ${w ? `<span class="go-ocard-eta">${esc(etaLabelText(w, 'guest.eta.order'))}</span>` : ''}
                 </span>
@@ -2318,7 +2454,7 @@
                     ? `<div class="go-titem-eta done">${esc(ie.at ? t('guest.eta.deliveredAt', { time: clock(ie.at) }) : t('guest.eta.delivered'))}</div>`
                     : `<div class="go-titem-eta">${esc(etaLabelText(ie, 'guest.eta.item'))}</div>`);
             const editable = (it.status || 'pending') === 'pending' || it.status === 'confirmed';
-            const canAct = !DEMO && !cancelled && editable;
+            const canAct = !o.shared && !DEMO && !cancelled && editable;
             const editing = canAct && trackEditItemId === it.id;
             const editHtml = editing ? `<div class="go-titem-edit">
                     ${lineMax(it) > 1 ? `<div class="go-titem-edit-qty"><span>${esc(t('guest.item.quantity'))}</span><div class="go-step"><button id="goTEDec" aria-label="${esc(t('guest.item.decrease'))}">${icon('minus', 17, 2.4)}</button><b id="goTEQty">${trackEditQty}</b><button id="goTEInc" aria-label="${esc(t('guest.item.increase'))}">${icon('plus', 17, 2.4)}</button></div></div>` : ''}
@@ -2353,7 +2489,7 @@
             ${meta}
             <div class="go-btns">
                 <button class="go-btn" id="goNewBtn">${icon('plus', 18, 2.2)}${esc(t('guest.track.createNew'))}</button>
-                ${(o.status === 'pending' || o.status === 'confirmed') ? `<button class="go-btn-text danger" id="goCancelBtn">${esc(t('guest.track.cancelOrder'))}</button>` : ''}
+                ${!o.shared && (o.status === 'pending' || o.status === 'confirmed') ? `<button class="go-btn-text danger" id="goCancelBtn">${esc(t('guest.track.cancelOrder'))}</button>` : ''}
             </div>`;
         const cb = $('goCancelBtn'); if (cb) cb.onclick = () => cancelOrder(o.id);
         $('goNewBtn').onclick = () => openServices('');
@@ -2584,6 +2720,7 @@
             if (!cart.length) return;
             const ok = await confirmSheet({ title: t('guest.cart.clearTitle'), message: t('guest.cart.clearConfirm'), confirmText: t('guest.cart.clear'), danger: true });
             if (!ok) return;
+            if (sending) return;
             cart = []; saveCart(); renderCartUI(); renderCart(); refreshAllItemRows();
         };
         $('goSubmit').onclick = submitOrder;

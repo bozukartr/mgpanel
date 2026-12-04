@@ -108,10 +108,7 @@ service cloud.firestore {
         && (mods.size() < 9  || validModifier(mods[8]))
         && (mods.size() < 10 || validModifier(mods[9]));
     }
-    // Kalem şekli/aralığı doğrulaması (DoS/abuse önleme — aşırı miktar, dev
-    // metin bloğu). İstemci tarafı sınırların (guest-order.js: MAX_QTY=10,
-    // MAX_DISTINCT=20) sunucu tarafı garantisi. Rules dilinde döngü
-    // olmadığından sabit indeks açılımı kullanılır (items zaten <=20).
+    // Legacy single-item submissions. The callable validates full baskets.
     function validGuestOrderItem(it) {
       return it.name is string && it.name.size() > 0 && it.name.size() <= 120
         // Bağlantı/iş akışı alanları YALNIZCA sunucu ve personel tarafından
@@ -143,28 +140,7 @@ service cloud.firestore {
         && (it.get('etaMin', 0) is number && it.get('etaMin', 0) >= 0 && it.get('etaMin', 0) <= 1440)
         && (it.get('etaMax', 0) is number && it.get('etaMax', 0) >= 0 && it.get('etaMax', 0) <= 1440);
     }
-    function validGuestOrderItems(items) {
-      return (items.size() < 1  || validGuestOrderItem(items[0]))
-        && (items.size() < 2  || validGuestOrderItem(items[1]))
-        && (items.size() < 3  || validGuestOrderItem(items[2]))
-        && (items.size() < 4  || validGuestOrderItem(items[3]))
-        && (items.size() < 5  || validGuestOrderItem(items[4]))
-        && (items.size() < 6  || validGuestOrderItem(items[5]))
-        && (items.size() < 7  || validGuestOrderItem(items[6]))
-        && (items.size() < 8  || validGuestOrderItem(items[7]))
-        && (items.size() < 9  || validGuestOrderItem(items[8]))
-        && (items.size() < 10 || validGuestOrderItem(items[9]))
-        && (items.size() < 11 || validGuestOrderItem(items[10]))
-        && (items.size() < 12 || validGuestOrderItem(items[11]))
-        && (items.size() < 13 || validGuestOrderItem(items[12]))
-        && (items.size() < 14 || validGuestOrderItem(items[13]))
-        && (items.size() < 15 || validGuestOrderItem(items[14]))
-        && (items.size() < 16 || validGuestOrderItem(items[15]))
-        && (items.size() < 17 || validGuestOrderItem(items[16]))
-        && (items.size() < 18 || validGuestOrderItem(items[17]))
-        && (items.size() < 19 || validGuestOrderItem(items[18]))
-        && (items.size() < 20 || validGuestOrderItem(items[19]));
-    }
+
 
     // The caller's hotel (tenant). FAIL-CLOSED: an untagged user (no tenantId
     // on their systemUsers doc) gets a sentinel that can never equal a real
@@ -591,7 +567,7 @@ service cloud.firestore {
 
     // Phones observe their own session ending. Only the server writes it.
     match /verifiedGuestSessions/{uid} {
-      allow get: if signedIn() && request.auth.uid == uid;
+      allow get, delete: if signedIn() && request.auth.uid == uid;
     }
 
     // --- Apex marketing site display mode (Açık / Yakında / Bakımda). Publicly
@@ -725,8 +701,9 @@ service cloud.firestore {
         && request.resource.data.tenantId.size() > 0 && request.resource.data.tenantId.size() <= 40
         && request.resource.data.room is string && request.resource.data.room.size() <= 40
         && request.resource.data.items is list
-        && request.resource.data.items.size() > 0 && request.resource.data.items.size() <= 20
-        && validGuestOrderItems(request.resource.data.items)
+        // Legacy clients may send one item. Larger baskets use createGuestRequest.
+        && request.resource.data.items.size() == 1
+        && validGuestOrderItem(request.resource.data.items[0])
         // Guest and stay must match the server session below. Staff fields are reserved.
         && !request.resource.data.keys().hasAny(['assignedTo', 'assignedToName',
              'bridgeError', 'bridgeErrorAt', 'cancelReason', 'cancelledBy', 'cancelledAt', 'throttled'])

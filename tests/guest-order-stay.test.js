@@ -82,9 +82,58 @@ test('QR orders follow a verified guest across devices and rooms until checkout'
             sessionUid: 'first', status: 'pending', items: [{ name: 'Water' }]
         };
         const orderRef = await phone.collection('guestOrders').add(order);
+        // The browser SDK only supports document reads in transactions.
+        // Route Admin query reads to the same emulator for this sequential fixture.
+        const roomApi = handlers({
+            collection: name => db.collection(name),
+            runTransaction: work => db.runTransaction(tx => work({
+                get: ref => ref.where ? ref.get() : tx.get(ref)
+            }))
+        });
+        const peer = await directory.syncGuestStatus('Room Mate', { room: '101' });
+        await db.doc('guestDirectory/' + peer.id).update({ birthDate: '1990-06-23' });
+        await db.doc('roomAccess/hotel__101').set({ open: false });
+        const second = await verify('second', 'Mate');
+        const shared = async () => (await roomApi.getRoommateOrders({
+            auth: { uid: 'second' }, data: { tenant: 'hotel', stayId: second.stayId }
+        })).orders;
+        assert.equal((await shared())[0].id, orderRef.id);
+        assert.equal((await shared())[0].sessionUid, undefined);
+        await assert.rejects(db.runTransaction(tx => api.requireOrderStay(tx, 'second', order)));
+        const peerOrder = { ...order, guestId: peer.id, stayId: second.stayId, sessionUid: 'second' };
+        const towel = { name: 'Towel', department: 'Housekeeping' };
+        const repair = { name: 'AC', department: 'Engineering' };
+        await assert.rejects(other.collection('guestOrders').add({ ...peerOrder, items: [towel, repair] }));
+        const products = [towel, { ...towel, name: 'Pillow' }, repair];
+        const lines = [];
+        for (const product of products) {
+            const ref = await db.collection('requestCatalog').add({ tenantId: 'hotel', ...product });
+            lines.push({ catalogId: ref.id, qty: 1, price: 0, modifiers: [], department: 'Housekeeping' });
+        }
+        const orderId = db.collection('guestOrders').doc().id;
+        const send = items => api.createGuestRequest({
+            auth: { uid: 'second' }, data: { tenant: 'hotel', stayId: second.stayId, orderId, items }
+        });
+        await assert.rejects(send(lines.slice(0, 2)), /failed-precondition/);
+        await db.doc('roomAccess/hotel__101').update({ open: true });
+        await assert.rejects(send([lines[0], lines[2]]), /invalid-argument/);
+        const sent = await send(lines.slice(0, 2));
+        assert.equal((await send(lines.slice(0, 2))).id, sent.id);
+        const saved = await other.doc('guestOrders/' + sent.id).get();
+        assert.equal(saved.data().guestId, peer.id);
+        assert.equal(saved.data().items.length, 2);
+        await db.doc(saved.ref.path).delete();
+        await db.doc(orderRef.path).update({ status: 'completed' });
+        assert.equal((await shared())[0].status, 'completed');
+        await db.doc(orderRef.path).update({ status: 'pending' });
+        await assert.rejects(other.doc('verifiedGuestSessions/first').delete());
+        await other.doc('verifiedGuestSessions/second').delete();
+        await assert.rejects(shared());
+        await verify('second', 'Mate');
         const count = async (device, stay) => (await query(device, 'hotel', stay).get()).size;
         assert.equal(await count(phone, first), 1);
         await directory.syncGuestStatus('Test Guest', { guestId: guest.id, room: '205' });
+        assert.deepEqual(await shared(), []);
         const moved = await verify('second', 'Guest');
         assert.equal(moved.room, '205');
         assert.equal(await count(other, moved), 1);
@@ -152,4 +201,31 @@ test('QR orders follow a verified guest across devices and rooms until checkout'
         });
         assert.equal((await db.doc('verifiedGuestSessions/first').get()).exists, false);
     });
+});
+
+test('legacy mixed baskets split by department and submitting one preserves the other', () => {
+    const source = read('js/modules/guest-order.js');
+    const start = source.indexOf('    const CAT_DEPT_GUESS');
+    const end = source.indexOf('    const cartCount', start);
+    const storage = new Map();
+    const towel = { name: 'Towel', category: 'Konfor' };
+    const repair = { name: 'AC', category: 'Teknik' };
+    const pillow = { name: 'Pillow', department: 'Housekeeping' };
+    storage.set('cart', JSON.stringify([towel, repair, pillow]));
+    const baskets = new Function('localStorage', 'I18n', 'toast', `
+        let cart = [], CART_KEY = 'cart';
+        ${source.slice(start, end)}
+        return {
+            loadCart, selectBasket, get active() { return cart; },
+            submit() { cart = []; saveCart(); }
+        };
+    `)({ getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+        { lang: () => 'tr' }, () => {});
+    baskets.loadCart();
+    assert.deepEqual(baskets.active, [towel, pillow]);
+    baskets.selectBasket(repair);
+    assert.deepEqual(baskets.active, [repair]);
+    baskets.submit();
+    baskets.loadCart();
+    assert.deepEqual(baskets.active, [towel, pillow]);
 });
