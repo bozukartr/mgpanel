@@ -13,6 +13,18 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
+    <style>
+        .password-field { position: relative; }
+        #password { padding-right: 48px; box-sizing: border-box; }
+        #password::-ms-reveal { display: none; }
+        #showPassword {
+            position: absolute; inset: 0 0 0 auto; width: 44px; display: grid;
+            place-items: center; background: transparent; border: 0; border-radius: 9px;
+            color: inherit; opacity: .68; cursor: pointer;
+        }
+        #showPassword:hover, #showPassword:focus-visible { opacity: 1; }
+        #showPassword[aria-pressed=false] .slash { display: none; }
+    </style>
 </head>
 <body>
     <!-- Dekoratif arka plan: otelcilik ikonları, ultra ince, rastgele yüzer.
@@ -54,7 +66,16 @@
                     <input class="f-input" type="text" id="username" required placeholder="kullanici.adi"
                            autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false">
                     <label class="f-label" for="password">Şifre</label>
-                    <input class="f-input" type="password" id="password" required placeholder="••••••••" autocomplete="current-password">
+                    <div class="password-field">
+                        <input class="f-input" type="password" id="password" required placeholder="••••••••" autocomplete="current-password">
+                        <button type="button" id="showPassword" aria-label="Şifreyi göster" aria-controls="password" aria-pressed="false">
+                            <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                                <path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/>
+                                <circle cx="12" cy="12" r="3"/>
+                                <path class="slash" d="M3 3l18 18"/>
+                            </svg>
+                        </button>
+                    </div>
                     <p class="caps-hint" id="capsHint" hidden>Caps Lock açık</p>
                     <button type="submit" class="login-btn">Giriş Yap</button>
                     <button type="button" class="login-link" id="forgotPwBtn">Şifremi unuttum</button>
@@ -153,5 +174,13 @@
 
     <script src="js/core/passkey.js?v=20261111h"></script>
     <script src="js/modules/app.js?v=20261111h"></script>
+    <script>
+        document.getElementById('showPassword').addEventListener('click', function () {
+            const password = document.getElementById('password');
+            const visible = password.type === 'password';
+            password.type = visible ? 'text' : 'password';
+            this.setAttribute('aria-pressed', String(visible));
+        });
+    </script>
 </body>
 </html>
