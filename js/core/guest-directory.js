@@ -20,51 +20,24 @@
 window.GuestDirectory = (function () {
     function nowIso() { return new Date().toISOString(); }
 
-    // Aktif konaklamayı garanti eder: guest.activeStayId varsa günceller,
-    // yoksa yeni bir stays dokümanı açıp guestDirectory'ye işaretler.
-    async function ensureActiveStay(guest, statusToSet, room, checkIn, checkOut) {
-        if (statusToSet !== 'in_house' && statusToSet !== 'pre_arrival') return null;
-        if (guest.activeStayId) {
-            // guest objesi bu noktada YENİ değerleri taşıyor olabilir (çağıran
-            // önce guestDirectory'yi günceller) — o yüzden "değişti mi" diye
-            // guest ile kıyaslamak yanıltıcı; verilen değerler doğrudan yazılır
-            // (idempotent).
-            const upd = { status: statusToSet };
-            if (room) upd.room = room;
-            if (checkIn) upd.checkIn = checkIn;
-            if (checkOut) upd.checkOut = checkOut;
-            try { await db.collection('stays').doc(guest.activeStayId).update(upd); } catch (e) { /* stay silinmiş olabilir — işaretçi yine de korunur */ }
-            return guest.activeStayId;
-        }
-        const stay = {
-            tenantId: TENANT_ID,
-            guestId: guest.id,
-            guestName: guest.name || '',   // gösterim snapshot'ı
-            room: room || guest.room || '',
-            checkIn: checkIn || guest.checkIn || '',
-            checkOut: checkOut || guest.checkOut || '',
-            status: statusToSet,
-            createdAt: firebase.firestore.FieldValue.serverTimestamp()
-        };
-        const ref = await db.collection('stays').add(stay);
-        await db.collection('guestDirectory').doc(guest.id).update({ activeStayId: ref.id });
-        return ref.id;
-    }
-
-    // Aktif konaklamayı kapatır (checkout). guestLike: {id, activeStayId}.
-    // guestDirectory.status'u BURASI değiştirmez — çağıran akış (crm checkout,
-    // panel auto-sweep) zaten kendi status yazımını yapıyor; bu yalnızca
-    // stays tarafını tutarlı kapatır.
+    // A delayed checkout must never clear the pointer of a subsequent visit.
     async function closeStay(guestLike, by) {
         const stayId = guestLike && guestLike.activeStayId;
         if (!stayId) return;
+        const guestRef = db.collection('guestDirectory').doc(guestLike.id);
+        const stayRef = db.collection('stays').doc(stayId);
         try {
-            await db.collection('stays').doc(stayId).update({
-                status: 'checked_out',
-                checkedOutAt: firebase.firestore.FieldValue.serverTimestamp(),
-                checkedOutBy: by || ''
+            await db.runTransaction(async tx => {
+                const guest = await tx.get(guestRef);
+                if (guest.exists && guest.data().activeStayId === stayId) {
+                    tx.update(guestRef, { activeStayId: firebase.firestore.FieldValue.delete() });
+                }
+                tx.update(stayRef, {
+                    status: 'checked_out',
+                    checkedOutAt: firebase.firestore.FieldValue.serverTimestamp(),
+                    checkedOutBy: by || ''
+                });
             });
-            await db.collection('guestDirectory').doc(guestLike.id).update({ activeStayId: firebase.firestore.FieldValue.delete() });
         } catch (e) { console.error('closeStay', e); }
     }
 
@@ -106,43 +79,39 @@ window.GuestDirectory = (function () {
         }
         const statusToSet = forceStatus || (isPreArrival ? 'pre_arrival' : 'in_house');
 
-        if (!existing) {
-            const newGuest = {
-                name: normalized, nameKey: key, room: room, status: statusToSet,
-                checkIn: checkIn, checkOut: checkOut,
-                tenantId: TENANT_ID, lastUpdated: nowIso()
+        const guestRef = existing ? db.collection('guestDirectory').doc(existing.id)
+            : db.collection('guestDirectory').doc();
+        return db.runTransaction(async tx => {
+            const previous = existing ? (await tx.get(guestRef)).data() : null;
+            if (existing && !previous) throw new Error('Misafir kaydı bulunamadı.');
+            const guest = previous || { tenantId: TENANT_ID, name: normalized, nameKey: key };
+            const returning = guest.status === 'checked_out' && statusToSet !== 'checked_out';
+            const status = forceStatus || (guest.status === 'pre_arrival' && !room
+                ? 'pre_arrival' : statusToSet);
+            const updates = {
+                status, lastUpdated: nowIso(),
+                room: room || guest.room || '',
+                checkIn: checkIn || (returning ? '' : guest.checkIn || ''),
+                checkOut: checkOut || (returning ? '' : guest.checkOut || '')
             };
-            const ref = await db.collection('guestDirectory').add(newGuest);
-            const guest = Object.assign({ id: ref.id }, newGuest);
-            guest.stayId = await ensureActiveStay(guest, statusToSet, room, checkIn, checkOut);
-            guest.activeStayId = guest.stayId;
-            return guest;
-        }
-
-        const updates = { lastUpdated: nowIso() };
-        if (forceStatus) {
-            if (existing.status !== forceStatus) updates.status = forceStatus;
-        } else {
-            if (existing.status === 'checked_out') updates.status = statusToSet;
-            else if (isPreArrival && existing.status !== 'pre_arrival') updates.status = 'pre_arrival';
-            else if (!isPreArrival && existing.status === 'pre_arrival' && room) updates.status = 'in_house';
-        }
-        if (room && existing.room !== room) updates.room = room;
-        if (checkIn) updates.checkIn = checkIn;
-        if (checkOut) updates.checkOut = checkOut;
-
-        let guest = existing;
-        if (Object.keys(updates).length > 1) {
-            await db.collection('guestDirectory').doc(existing.id).update(updates);
-            guest = Object.assign({}, existing, updates);
-        }
-        // Nihai durum konaklama gerektiriyorsa aktif stay'i garanti et.
-        // checked_out'tan geri dönüş (yeni konaklama) dahil: activeStayId
-        // yoksa yeni stay açılır — önceki konaklama tarihçede kalır.
-        const finalStatus = guest.status || statusToSet;
-        guest.stayId = await ensureActiveStay(guest, finalStatus, room, checkIn, checkOut);
-        if (guest.stayId) guest.activeStayId = guest.stayId;
-        return guest;
+            let stayId = null;
+            if (status === 'in_house' || status === 'pre_arrival') {
+                const existingId = returning ? null : guest.activeStayId;
+                const stayRef = existingId ? db.collection('stays').doc(existingId)
+                    : db.collection('stays').doc();
+                stayId = stayRef.id;
+                const stay = {
+                    tenantId: TENANT_ID, guestId: guestRef.id, guestName: guest.name || '',
+                    room: updates.room, checkIn: updates.checkIn, checkOut: updates.checkOut, status
+                };
+                if (!existingId) stay.createdAt = firebase.firestore.FieldValue.serverTimestamp();
+                tx.set(stayRef, stay, { merge: true });
+                updates.activeStayId = stayId;
+            }
+            if (previous) tx.update(guestRef, updates);
+            else tx.set(guestRef, Object.assign({}, guest, updates));
+            return Object.assign({}, guest, updates, { id: guestRef.id, stayId });
+        });
     }
 
     return { syncGuestStatus: syncGuestStatus, closeStay: closeStay };
