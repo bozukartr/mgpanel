@@ -209,3 +209,64 @@
     .profile-actions { width: 100%; }
     .crm-act { flex: 1 1 auto; justify-content: center; }
 }
+
+/* Guest form uses the shared modal palette in both themes. */
+#addGuestModal { z-index: 1100; }
+#guestForm { max-width: 640px; max-height: 92dvh; color: var(--mdl-ink); }
+#guestForm .modal-header { align-items: center; justify-content: space-between; padding-block: 13px; }
+#agClose {
+    border: 0; background: transparent; color: var(--mdl-ink-soft); cursor: pointer;
+    width: 36px; height: 36px; font: 26px/1 sans-serif; border-radius: 9px;
+}
+#agClose:hover { background: var(--mdl-field-bg); }
+#guestForm h4 { margin: 0 0 12px; font-size: 15px; font-weight: 700; }
+#guestForm section + section, #agMore { border-top: 1px solid var(--mdl-line); margin-top: 18px; padding-top: 16px; }
+#guestForm .guest-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
+#guestForm .full { grid-column: 1 / -1; }
+#guestForm label { min-width: 0; color: var(--mdl-ink-soft); font-size: 13px; font-weight: 600; }
+#guestForm label small { margin-left: 4px; font-size: 11px; font-weight: 400; }
+#guestForm label :is(input:not([type=checkbox]), select, textarea) {
+    display: block; min-width: 0; width: 100%; margin: 5px 0 0; box-sizing: border-box;
+}
+#guestForm input[type=date] { cursor: pointer; }
+#agBirthYear:disabled { opacity: 1; color: var(--mdl-ink-soft); }
+#guestForm .vip-choice { display: flex; align-items: center; gap: 9px; align-self: end; min-height: var(--mdl-field-h); cursor: pointer; }
+#agVip { width: 18px; height: 18px; accent-color: var(--primary); }
+#guestForm .stay-heading, #guestForm .stay-shortcuts { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+#agNights { margin-left: auto; font-size: 13px; font-weight: 700; }
+#guestForm .stay-shortcuts { margin-top: 10px; }
+#guestForm .stay-shortcuts button {
+    border: 1px solid var(--mdl-line); border-radius: 9px; background: var(--mdl-surface);
+    color: var(--mdl-ink-soft); font-family: inherit;
+    font-size: 12px; font-weight: 600; padding: 7px 12px; cursor: pointer;
+}
+#guestForm .stay-shortcuts button:hover { border-color: var(--primary); }
+#guestForm .stay-shortcuts button[aria-pressed=true] { color: white; background: #4f46e5; border-color: #4f46e5; }
+#agMore summary { cursor: pointer; font-size: 14px; font-weight: 600; padding-block: 4px; }
+#agMore[open] summary { margin-bottom: 12px; }
+#guestForm .guest-footer {
+    display: flex; align-items: center; justify-content: flex-end; gap: 10px;
+    border-top: 1px solid var(--mdl-line); padding: 14px var(--mdl-pad, 22px);
+}
+#agError { margin-right: auto; color: #b42318; font-size: 13px; }
+#agSave { background: #4f46e5; }
+#agSave:disabled { opacity: .65; cursor: wait; }
+.guest-contact:not(:empty) { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 12px; font-size: 13px; overflow-wrap: anywhere; }
+.guest-contact b { color: var(--text-muted); margin-right: 4px; }
+html.theme-dark #guestForm input[type=date] { color-scheme: dark; }
+html.theme-dark #agError { color: #fca5a5; }
+@media (max-width: 640px) {
+    #guestForm { max-height: 96dvh; border-radius: 20px 20px 0 0; }
+    #guestForm .guest-grid { gap: 12px 10px; }
+    #guestForm .stay-shortcuts { gap: 6px; }
+    #guestForm .stay-shortcuts button { min-height: 38px; padding-inline: 9px; }
+    #guestForm .guest-footer { flex-wrap: wrap; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
+    #guestForm .guest-footer button { flex: 1; min-height: 44px; }
+    #agError:not(:empty) { flex-basis: 100%; }
+    #guestForm label:has(#agEmail, #agPhone, #agCompany) { grid-column: 1 / -1; }
+    #guestForm label small { display: block; margin: 0; }
+    #guestForm label:has(#agBirthDate) { align-self: end; }
+}
+@media (max-width: 370px) {
+    #guestForm .guest-grid { grid-template-columns: minmax(0, 1fr); }
+}

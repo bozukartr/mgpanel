@@ -6,7 +6,7 @@
     <title>CRM Merkezi · Hotizy</title>
     <script src="js/core/theme.js?v=20261112i"></script>
     <link rel="stylesheet" href="css/modules/crm.css">
-    <link rel="stylesheet" href="css/modules/crm-theme.css?v=20261111a">
+    <link rel="stylesheet" href="css/modules/crm-theme.css?v=20261204b">
     <link rel="stylesheet" href="css/core/modal.css">
     <link rel="stylesheet" href="css/core/mobile-sheet.css">
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -49,7 +49,7 @@
             <aside class="guest-sidebar">
                 <div class="sidebar-header">
                     <div class="search-wrap">
-                        <input type="text" id="guestSearch" placeholder="Misafir veya oda ara...">
+                        <input type="text" id="guestSearch" placeholder="Ad, oda, telefon veya e-posta ara">
                     </div>
                     <button id="addGuestBtn" type="button" class="add-guest-btn">+ Misafir Ekle</button>
                     <div class="filter-group">
@@ -74,81 +74,62 @@
         </main>
     </div>
 
-    <!-- Edit Stay Details Modal -->
-    <div id="roomChangeModal" class="modal-backdrop" style="display: none; position: fixed; inset: 0; z-index: 1000;">
-        <div class="modal-content">
+    <div id="addGuestModal" class="modal-backdrop" style="display:none" role="dialog" aria-modal="true" aria-labelledby="agTitle">
+        <form id="guestForm" class="modal-content" autocomplete="off">
             <div class="modal-header">
-                <div class="modal-title-wrap">
-                    <h3>Konaklama Bilgilerini Düzenle</h3>
-                    <p><strong id="rcGuestName"></strong> için güncelleme</p>
-                </div>
+                <h3 id="agTitle">Misafir ekle</h3>
+                <button type="button" id="agClose" aria-label="Kapat">×</button>
             </div>
             <div class="modal-body">
-            <div class="crm-field">
-                <label>Misafir Adı</label>
-                <input type="text" id="rcGuestNameInput">
+                <section aria-labelledby="agPerson">
+                    <h4 id="agPerson">Misafir bilgileri</h4>
+                    <div class="guest-grid">
+                        <label class="full">Ad soyad *<input id="agName" required maxlength="160" placeholder="Ad ve soyad"></label>
+                        <label>Doğum tarihi <small>İsteğe bağlı</small><input id="agBirthDate" type="date" min="1900-01-01"></label>
+                        <label>Doğum yılı<span id="agYearRequired"> *</span> <small>QR girişi için</small><select id="agBirthYear"><option value="">Yıl seçin</option></select></label>
+                        <label>Telefon<input id="agPhone" type="tel" maxlength="40" placeholder="+90 5__ ___ __ __"></label>
+                        <label>E-posta<input id="agEmail" type="email" maxlength="254" placeholder="misafir@ornek.com"></label>
+                    </div>
+                </section>
+                <section aria-labelledby="agStay">
+                    <div class="stay-heading"><h4 id="agStay">Konaklama</h4><output id="agNights" aria-live="polite"></output></div>
+                    <div class="guest-grid">
+                        <label>Durum<select id="agStatus">
+                            <option value="in_house">Konaklayan</option>
+                            <option value="pre_arrival">Gelişi bekleniyor</option>
+                            <option value="checked_out" disabled hidden>Çıkış yaptı</option>
+                        </select></label>
+                        <label>Oda numarası<span id="agRoomRequired"> *</span><input id="agRoom" maxlength="40" placeholder="Örn. 204"></label>
+                        <label>Giriş tarihi<input id="agCheckIn" type="date"></label>
+                        <label>Çıkış tarihi<input id="agCheckOut" type="date"></label>
+                    </div>
+                    <div class="stay-shortcuts" aria-label="Hızlı tarih seçimi">
+                        <button type="button" id="agToday">Giriş bugün</button>
+                        <button type="button" data-nights="1">1 gece</button>
+                        <button type="button" data-nights="2">2 gece</button>
+                        <button type="button" data-nights="3">3 gece</button>
+                        <button type="button" data-nights="7">7 gece</button>
+                    </div>
+                </section>
+                <details id="agMore">
+                    <summary>Ek bilgiler ve tercihler</summary>
+                    <div class="guest-grid">
+                        <label>Uyruk<input id="agNationality" maxlength="80"></label>
+                        <label>İletişim dili<input id="agLanguage" list="agLanguages" maxlength="60"></label>
+                        <datalist id="agLanguages"><option>Türkçe</option><option>İngilizce</option><option>Almanca</option><option>Rusça</option><option>Fransızca</option><option>Arapça</option></datalist>
+                        <label>Şirket<input id="agCompany" maxlength="120"></label>
+                        <label class="vip-choice"><input type="checkbox" id="agVip"> VIP misafir</label>
+                        <label class="full">Misafir tercihleri<textarea id="agPreferences" rows="2" maxlength="1500" placeholder="Örn. Sessiz oda, yüksek kat, ekstra yastık"></textarea></label>
+                        <label class="full" id="agNotesField">Personel notu<textarea id="agNotes" rows="2" maxlength="3000" placeholder="Misafir profilindeki notlara eklenir"></textarea></label>
+                    </div>
+                </details>
             </div>
-            <label class="crm-check">
-                <input type="checkbox" id="rcIsPreArrival" onchange="document.getElementById('rcNewRoom').disabled = this.checked; if(this.checked) document.getElementById('rcNewRoom').value = '';">
-                Pre-Arrival olarak işaretle (oda atanmadı)
-            </label>
-            <div class="crm-field">
-                <label>Oda No</label>
-                <input type="text" id="rcNewRoom">
-            </div>
-            <div class="crm-row2">
-                <div class="crm-field"><label>Giriş</label><input type="tel" id="rcCheckIn" placeholder="GG/AA/YYYY"></div>
-                <div class="crm-field"><label>Çıkış</label><input type="tel" id="rcCheckOut" placeholder="GG/AA/YYYY"></div>
-            </div>
-            <div class="crm-field">
-                <label>Doğum Yılı <span style="font-weight:400;color:#94a3b8;">— misafirin QR ile kendi kimliğiyle giriş yapabilmesi için gerekli</span></label>
-                <input type="number" id="rcBirthYear" min="1900" max="2100" step="1" placeholder="Örn. 1990">
-            </div>
-            </div>
-
-            <div class="crm-modal-actions">
-                <button class="crm-btn crm-btn-ghost" onclick="closeRoomChangeModal()">Vazgeç</button>
-                <button class="crm-btn crm-btn-primary" onclick="submitRoomChange()">Kaydet</button>
-            </div>
-        </div>
-    </div>
-
-    <!-- Add Guest Modal (manual entry into the directory) -->
-    <div id="addGuestModal" class="modal-backdrop" style="display: none; position: fixed; inset: 0; z-index: 1000;">
-        <div class="modal-content">
-            <div class="modal-header">
-                <div class="modal-title-wrap">
-                    <h3>Misafir Ekle</h3>
-                    <p>Rezervasyon sistemi (PMS) kullanmıyorsanız misafiri buradan elle ekleyin.</p>
-                </div>
-            </div>
-            <div class="modal-body">
-            <div class="crm-row2">
-                <div class="crm-field"><label>Ad Soyad</label><input type="text" id="agName" placeholder="Örn. Ahmet Yılmaz"></div>
-                <div class="crm-field"><label>Oda No</label><input type="text" id="agRoom" placeholder="Örn. 101"></div>
-            </div>
-            <div class="crm-row2">
-                <div class="crm-field"><label>Giriş</label><input type="tel" id="agCheckIn" placeholder="GG/AA/YYYY"></div>
-                <div class="crm-field"><label>Çıkış</label><input type="tel" id="agCheckOut" placeholder="GG/AA/YYYY"></div>
-            </div>
-            <div class="crm-field">
-                <label>Doğum Yılı <span style="font-weight:400;color:#94a3b8;">— misafirin QR ile kendi kimliğiyle giriş yapabilmesi için gerekli</span></label>
-                <input type="number" id="agBirthYear" min="1900" max="2100" step="1" placeholder="Örn. 1990">
-            </div>
-            <div class="crm-field">
-                <label>Durum</label>
-                <select id="agStatus">
-                    <option value="in_house">Konaklayan (in house)</option>
-                    <option value="pre_arrival">Bekleyen (arrival)</option>
-                </select>
-            </div>
-            </div>
-
-            <div class="crm-modal-actions">
+            <div class="guest-footer">
+                <span id="agError" role="alert"></span>
                 <button id="agCancel" type="button" class="crm-btn crm-btn-ghost">Vazgeç</button>
-                <button id="agSave" type="button" class="crm-btn crm-btn-primary">Kaydet</button>
+                <button id="agSave" type="submit" class="crm-btn crm-btn-primary">Kaydet</button>
             </div>
-        </div>
+        </form>
     </div>
 
     <!-- Merge Guests Modal -->
@@ -188,8 +169,8 @@
     <script src="js/core/modules.js"></script>
     <script src="js/core/realtime.js"></script>
     <script src="js/core/pwa.js"></script>
-    <script src="js/modules/pms.js?v=20261111c"></script>
-    <script src="js/modules/crm.js?v=20261112d"></script>
+    <script src="js/modules/pms.js?v=20261204b"></script>
+    <script src="js/modules/crm.js?v=20261204b"></script>
     <script src="js/modules/room-access.js"></script>
     <script src="js/utils/modal-guard.js"></script>
 
