@@ -930,7 +930,7 @@ const TENANT_FIELD_COLLECTIONS = [
 ];
 const TENANT_DOC_COLLECTIONS = [
   'maintenance', 'financeConfig', 'pmsConfig', 'pmsOAuthCache', 'guestConfig',
-  'notifyConfig', 'issueConfig', 'restConfig', 'restCounters', 'shiftConfig'
+  'notifyConfig', 'issueConfig', 'restConfig', 'restCounters', 'shiftConfig', 'crmRooms'
 ];
 
 // Permanently remove ALL of a hotel's data (used by "Tamamen Sil").
@@ -1180,13 +1180,7 @@ function hhmmIstanbul() {
   return p(d.getUTCHours()) + ':' + p(d.getUTCMinutes());
 }
 
-// ── Hız sınırlama: getGuestName/getGuestStay kimlik doğrulaması gerektirmez
-//    (misafir henüz "doğrulanmadan" çağırıyor), bu yüzden kötüye kullanıma
-//    karşı tek savunma budur. İki ayrı pencereli sayaç paylaşılır: IP başına
-//    (kaynak rotasyonuna karşı) ve hedef oda başına (tek bir odaya karşı
-//    otomatik soyadı denemesine karşı) — ikisi de aşılırsa istek reddedilir.
-//    Firestore transaction ile atomik; `_rateLimits` yalnızca Admin SDK'dan
-//    yazıldığından ayrı bir kural gerekmez (client'a hiç açık değil).
+// Guest lookups share per-IP and per-target counters.
 const RATE_WINDOW_MS = 10 * 60 * 1000; // 10 dakikalık kayan pencere
 // IP başına bütçe: OTELİN TAMAMI tek bir çıkış IP'sinin arkasında olabilir
 // (misafir Wi-Fi'ı NAT'lı). 20'lik eski sınır yoğun bir otelde normal
@@ -1356,36 +1350,37 @@ exports.getGuestName = onCall({ region: REGION }, async (request) => {
   return { ok: true, name: Array.from(matchedNames)[0] };
 });
 
-// ── Kimlik doğrulama (QR self-servis) — Soyad + Doğum Yılı ──────────
-// Oda numarası artık bir "kimlik kanıtı" değildir (bkz. güvenlik denetimi):
-// guest-order.html'in URL'sindeki room= parametresi düzenlenebilir bir alan
-// olduğundan, eskiden doğrulama (surname+room) açık olsa bile sunucu
-// tarafında yalnızca "gönderilen oda açık mı" (roomIsOpen) kontrol
-// ediliyordu — doğrulanan soyadın GERÇEKTEN o odaya ait olduğu ASLA teyit
-// edilmiyordu; bir misafir kendi odasında doğrulandıktan sonra URL'deki
-// room= değerini başka (dolu) bir odayla değiştirip oraya sipariş
-// açabiliyordu. Bu callable bunu kapatır: soyad+doğum yılı guestDirectory
-// ile SUNUCU tarafında eşleştirilir, ve yalnızca BAŞARILI eşleşmede
-// misafirin GERÇEK odası verifiedGuestSessions/{uid} dokümanına yazılır.
-// firestore.rules guestOrders.create bu dokümanı her yazımda CANLI olarak
-// kontrol eder (bkz. verifiedSessionRoom()) — istemcinin gönderdiği room
-// değeri artık güvenlik açısından hiç güvenilmez. Yan fayda: aynı odada
-// kalan farklı isimli refakatçi misafirler artık kendi kimlikleriyle ayrı
-// ayrı doğrulanabilir (eskiden yalnızca ortak bir "oda numarası" bilmek
-// yeterliydi).
+// QR sign-in uses the full civil date, without UTC conversion of birthdays.
+function guestBirthDate(value) {
+  const raw = String(value || '').trim();
+  const local = raw.match(/^(\d{1,2})[./](\d{1,2})[./](\d{4})$/);
+  const iso = local ? [local[3], local[2].padStart(2, '0'), local[1].padStart(2, '0')].join('-')
+    : raw.split('T')[0];
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso) || iso < '1900-01-01' || iso > _istanbulToday()) return '';
+  const date = new Date(iso + 'T00:00:00Z');
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === iso ? iso : '';
+}
+
+function normalizedGuestName(value) {
+  return _normTr(value).replace(/[’‘]/g, "'").replace(/\s+/g, ' ');
+}
+
+function matchesSurname(guest, surname) {
+  const recorded = normalizedGuestName(guest.surname);
+  if (recorded) return recorded === surname;
+  const name = normalizedGuestName(guest.name);
+  return name === surname || name.endsWith(' ' + surname);
+}
+
 exports.verifyGuestIdentity = onCall({ region: REGION }, async (request) => {
   if (!request.auth) throw new HttpsError('unauthenticated', 'Giriş gerekli.');
   const d = request.data || {};
-  const surname = String(d.surname || '').trim().slice(0, 60);
-  const birthYear = parseInt(d.birthYear, 10);
-  const thisYear = new Date().getFullYear();
-  if (!surname || !isFinite(birthYear) || birthYear < 1900 || birthYear > thisYear) return { ok: false, reason: 'bad_input' };
+  const surname = normalizedGuestName(d.surname);
+  const birthDate = guestBirthDate(d.birthDate);
+  if (typeof d.surname !== 'string' || !surname || surname.length > 60 || !birthDate || birthDate !== d.birthDate) {
+    return { ok: false, reason: 'bad_input' };
+  }
 
-  // Tenant, istemcinin iddiasından değil, ZATEN doğrulanmış tenantId claim'inden
-  // (mintGuestClaim) türetilir — getGuestName/getGuestStay'in "istemcinin tenant
-  // iddiasına güvenme" zayıflığı burada tekrarlanmadı. Claim yoksa (Worker'sız
-  // yerel/dev ortam) istemci parametresine düşülür — geriye dönük uyumlu, tıpkı
-  // firestore.rules'daki guestClaimTenant() deseninde olduğu gibi.
   const claimTenant = request.auth.token && request.auth.token.tenantId;
   const tenant = String(claimTenant || d.tenant || '').trim().toLowerCase().slice(0, 40);
   if (!tenant) return { ok: false, reason: 'bad_input' };
@@ -1400,15 +1395,6 @@ exports.verifyGuestIdentity = onCall({ region: REGION }, async (request) => {
     return { ok: false, reason: 'rate_limited' };
   }
 
-  // Süzme, kardeş fonksiyonlarla (getGuestName/getGuestStay) AYNI toleransta
-  // yapılır. Eskiden burada `.where('status','==','in_house')` ve tenantId için
-  // TAM eşleşme sorgusu vardı; ikisi de sessizce eleyip "doğrulanamadı"
-  // üretiyordu:
-  //   · status alanı hiç yazılmamış (eski/PMS kaynaklı) bir misafir kaydı
-  //     sorgudan tamamen düşüyordu — CRM listesinde "Konaklıyor" görünse bile.
-  //   · tenantId büyük/küçük harf farkıyla yazılmışsa sorgu hiçbir şey
-  //     döndürmüyordu (kardeş fonksiyonlar bu karşılaştırmayı JS'te
-  //     harf duyarsız yapıyor).
   let snap;
   try {
     snap = await db.collection('guestDirectory').where('tenantId', '==', tenant).get();
@@ -1417,44 +1403,16 @@ exports.verifyGuestIdentity = onCall({ region: REGION }, async (request) => {
     console.error('verifyGuestIdentity directory read failed', { tenant, message: e && e.message });
     return { ok: false, reason: 'unavailable' };
   }
-  const today = _istanbulToday();
-  const sTokens = _nameTokens(surname);
   const matches = [];
-  snap.forEach((doc) => {
-    const g = doc.data() || {};
-    if (String(g.tenantId || '').trim().toLowerCase() !== tenant) return;
-    if (g.status && g.status !== 'in_house') return;
-    // checkOut YALNIZCA gerçekten ISO bir tarihse değerlendirilir. Düz string
-    // karşılaştırması '14/08/2026' gibi bir değerde her zaman "geçmiş" sonucu
-    // verir ('/' < rakam) ve misafiri sessizce çıkış yapmış sayardı.
-    if (g.checkOut && /^\d{4}-\d{2}-\d{2}$/.test(String(g.checkOut)) && String(g.checkOut) < today) return;
-    // Doğum yılı hiç kayıtlı değilse (özellik öncesi check-in) BİLİNÇLİ
-    // OLARAK eşleştirilmez — sessiz bir zayıf soyad-only fallback bırakmak
-    // kalıcı bir güvenlik açığına dönüşebilir (bkz. plan notu). Resepsiyon
-    // CRM'den doğum yılını eklemeli.
-    if (!g.birthYear || Number(g.birthYear) !== birthYear) return;
-    const gTokens = _nameTokens(g.name);
-    if (sTokens.some((t) => gTokens.indexOf(t) !== -1)) matches.push({ id: doc.id, data: g });
+  snap.forEach(doc => {
+    const guest = doc.data();
+    if (String(guest.tenantId || '').trim().toLowerCase() !== tenant || !inHouse(guest)) return;
+    if (guestBirthDate(guest.birthDate) === birthDate && matchesSurname(guest, surname)) {
+      matches.push({ id: doc.id, data: guest });
+    }
   });
-
-  // AYNI kişinin birden fazla dizin kaydı olması (ör. kapatılmamış eski bir
-  // konaklama) OLAĞAN bir durumdur ve reddedilmemeli — getGuestName bunu
-  // zaten isim üzerinden tekilleştiriyordu, burada atlanmıştı: dokümanlar
-  // sayıldığı için mükerrer kayıt taşıyan misafir HİÇ doğrulanamıyordu.
-  // Belirsizlik yalnızca FARKLI kişi/oda çıktığında vardır; orada fail-closed.
-  const distinct = new Set(matches.map((m) =>
-    _normTr(m.data.name) + '|' + String(m.data.room || '').trim()));
-  if (!matches.length) {
-    console.info('verifyGuestIdentity no match', { tenant, scanned: snap.size });
-    return { ok: false, reason: 'no_match' };
-  }
-  if (distinct.size !== 1) {
-    console.warn('verifyGuestIdentity ambiguous', { tenant, candidates: distinct.size });
-    return { ok: false, reason: 'ambiguous' };
-  }
-  // Aynı kişinin birden çok kaydı varsa en güncel olanı (checkIn'i en yeni)
-  // seçilir — oda bilgisi ondan alınmalı.
-  matches.sort((a, b) => String(b.data.checkIn || '').localeCompare(String(a.data.checkIn || '')));
+  if (!matches.length) return { ok: false, reason: 'no_match' };
+  if (matches.length > 1) return { ok: false, reason: 'ambiguous' };
   const guest = matches[0];
   const room = String(guest.data.room || '').trim();
   if (!room) return { ok: false, reason: 'no_room' }; // ör. pre-arrival — henüz oda atanmamış
@@ -1465,7 +1423,8 @@ exports.verifyGuestIdentity = onCall({ region: REGION }, async (request) => {
       const ref = db.collection('guestDirectory').doc(guest.id);
       const current = (await tx.get(ref)).data();
       if (!current || current.tenantId !== guest.data.tenantId ||
-          current.name !== guest.data.name || Number(current.birthYear) !== birthYear ||
+          current.name !== guest.data.name || !matchesSurname(current, surname) ||
+          guestBirthDate(current.birthDate) !== birthDate || (guest.data.activeStayId && current.activeStayId !== guest.data.activeStayId) ||
           !inHouse(current) || String(current.room || '').trim() !== room) return null;
 
       let stayId = current.activeStayId;
@@ -1485,7 +1444,7 @@ exports.verifyGuestIdentity = onCall({ region: REGION }, async (request) => {
         ? Date.parse(checkout + 'T00:00:00+03:00') + 86400000 : Infinity;
       const expires = Math.min(Date.now() + 12 * 3600000, end);
       tx.set(db.collection('verifiedGuestSessions').doc(request.auth.uid), {
-        tenantId: tenant, guestId: guest.id, stayId, room, checkout,
+        tenantId: tenant, guestId: guest.id, stayId, room, checkout, verifiedBy: 'birthDate',
         expiresAt: admin.firestore.Timestamp.fromMillis(expires),
         verifiedAt: admin.firestore.FieldValue.serverTimestamp()
       });
@@ -1518,8 +1477,9 @@ exports.refreshGuestOrderSessions = onDocumentWritten(
   async event => {
     const before = event.data.before.data();
     const after = event.data.after.data();
+    const identityChanged = after && ['name', 'surname', 'birthDate'].some(key => before?.[key] !== after[key]);
     const fields = ['status', 'room', 'activeStayId', 'checkOut', 'tenantId'];
-    if (!before || (after && fields.every(key => before[key] === after[key]))) return;
+    if (!before || (after && !identityChanged && fields.every(key => before[key] === after[key]))) return;
     const guestId = event.params.guestId;
     const sessions = await db.collection('verifiedGuestSessions').where('guestId', '==', guestId).get();
     for (const doc of sessions.docs) {
@@ -1527,20 +1487,28 @@ exports.refreshGuestOrderSessions = onDocumentWritten(
         const session = (await tx.get(doc.ref)).data();
         if (!session || session.guestId !== guestId) return;
         const guest = (await tx.get(db.collection('guestDirectory').doc(guestId))).data();
-        if (!matchesCurrentStay(guest, session)) tx.delete(doc.ref);
+        const outdated = identityChanged && session.verifiedAt?.toMillis() < event.data.after.updateTime.toMillis();
+        if (outdated || !matchesCurrentStay(guest, session)) tx.delete(doc.ref);
       });
     }
   }
 );
 
-async function requireOrderStay(tx, uid, order) {
+async function verifiedStay(tx, uid, tenant) {
   const denied = new HttpsError('permission-denied', 'Aktif konaklamanızı doğrulayın.');
   const session = (await tx.get(db.collection('verifiedGuestSessions').doc(uid))).data();
-  if (!session || !session.stayId || !session.guestId ||
-      session.tenantId !== order.tenantId || session.guestId !== order.guestId ||
-      session.stayId !== order.stayId || !(session.expiresAt?.toMillis() > Date.now())) throw denied;
+  if (!session || session.verifiedBy !== 'birthDate' || !session.stayId || !session.guestId ||
+      session.tenantId !== tenant || !(session.expiresAt?.toMillis() > Date.now())) throw denied;
   const guest = (await tx.get(db.collection('guestDirectory').doc(session.guestId))).data();
   if (!matchesCurrentStay(guest, session)) throw denied;
+  return { session, guest };
+}
+
+async function requireOrderStay(tx, uid, order) {
+  const { session } = await verifiedStay(tx, uid, order.tenantId);
+  if (session.guestId !== order.guestId || session.stayId !== order.stayId) {
+    throw new HttpsError('permission-denied', 'Aktif konaklamanızı doğrulayın.');
+  }
 }
 
 function guestOrderItemPatch(raw) {
@@ -1912,7 +1880,8 @@ exports.submitItemRating = onCall({ region: REGION }, async (request) => {
       //  hizmetin fiilen verildiğini garanti ediyor.)
       if (cur.ratedAt) throw new HttpsError('failed-precondition', 'Bu kalem zaten değerlendirildi.');
 
-      items[idx] = Object.assign({}, cur, { rating: stars, ratedAt: admin.firestore.FieldValue.serverTimestamp() });
+      // Firestore does not allow serverTimestamp transforms inside array elements.
+      items[idx] = Object.assign({}, cur, { rating: stars, ratedAt: admin.firestore.Timestamp.now() });
       tx.update(orderRef, { items, updatedAt: admin.firestore.FieldValue.serverTimestamp() });
       tx.set(ratingRef, {
         tenantId: order.tenantId, orderId, itemId, room: order.room || '',
@@ -1928,62 +1897,25 @@ exports.submitItemRating = onCall({ region: REGION }, async (request) => {
   return { ok: true };
 });
 
-// ── Konaklama bilgilerim (Folio + Rezervasyonlar + tarihler) — güvenli özet ──
-// firestore.rules'da folioCharges/reservations/guestDirectory yalnızca
-// personel tarafından okunabilir; anonim misafirin doğrudan sorgu atıp başka
-// bir odanın/misafirin verisini okumasını önlemek için bu kurallar
-// DEĞİŞTİRİLMEDİ. Bunun yerine getGuestName ile AYNI sunucu-taraflı doğrulama
-// (oda + soyadı → guestDirectory'de in-house eşleşmesi) burada tekrarlanır;
-// yalnızca eşleşme başarılıysa Admin SDK ile üç bilgi tek çağrıda toplanır:
-// check-in/check-out tarihleri, açık (status='open') oda hesabı kalemleri ve
-// misafirin (guestDirectory'deki KANONİK adıyla) Concierge rezervasyonları.
+// The profile and the order list share the same verified stay.
 const guestStay = require('./guest-stay');
 exports.getGuestStay = onCall({ region: REGION }, async (request) => {
-  const d = request.data || {};
-  const tenant = String(d.tenant || '').trim().toLowerCase().slice(0, 40);
-  const room = String(d.room || '').trim().slice(0, 40);
-  const surname = String(d.surname || '').trim().slice(0, 60);
-  if (!tenant || !room || !surname) return { ok: false };
-  if (!(await checkGuestLookupRateLimit(request, tenant, room))) return { ok: false };
-
-  let dirSnap;
-  try {
-    dirSnap = await db.collection('guestDirectory').where('room', '==', room).limit(25).get();
-  } catch (e) {
-    return { ok: false };
+  if (!request.auth) throw new HttpsError('unauthenticated', 'Giriş gerekli.');
+  const tenant = String(request.data?.tenant || '').trim().toLowerCase();
+  const { guest, session } = await db.runTransaction(tx => verifiedStay(tx, request.auth.uid, tenant));
+  if (request.data.stayId !== session.stayId || request.data.guestId !== session.guestId) {
+    throw new HttpsError('permission-denied', 'Aktif konaklamanızı doğrulayın.');
   }
-  const today = _istanbulToday();
-  const sTokens = _nameTokens(surname);
-  // getGuestName'deki gibi: FARKLI isimli birden çok eşleşme belirsizdir
-  // (yanlış misafirin oda hesabı/rezervasyonları sızabilir) — fail-closed.
-  const candidates = [];
-  const matchedNames = new Set();
-  dirSnap.forEach((doc) => {
-    const g = doc.data() || {};
-    const gTenant = String(g.tenantId || '').toLowerCase();
-    if (!gTenant || gTenant !== tenant) return; // etiketsiz misafir kaydı hiçbir tenant'a eşleşmez (fail-closed)
-    if (g.status && g.status !== 'in_house') return;
-    if (g.checkOut && String(g.checkOut) < today) return; // çıkış yapmış
-    const gTokens = _nameTokens(g.name);
-    if (sTokens.some((t) => gTokens.indexOf(t) !== -1)) {
-      candidates.push(g);
-      matchedNames.add(String(g.name || '').trim());
-    }
-  });
-  if (matchedNames.size !== 1) return { ok: false };
-  const guest = candidates[0];
+  if (!(await checkGuestLookupRateLimit(request, tenant, session.room))) return { ok: false };
+  const forStay = collection => db.collection(collection)
+    .where('tenantId', '==', tenant)
+    .where('guestId', '==', session.guestId)
+    .where('stayId', '==', session.stayId);
 
-  let chargesSnap;
-  try {
-    chargesSnap = await db.collection('folioCharges')
-      .where('tenantId', '==', tenant)
-      .where('room', '==', room)
-      .where('status', '==', 'open')
-      .limit(100)
-      .get();
-  } catch (e) {
-    chargesSnap = null;
-  }
+  const [chargesSnap, resSnap] = await Promise.all([
+    forStay('folioCharges').where('status', '==', 'open').limit(100).get(),
+    forStay('reservations').limit(50).get()
+  ]);
   // Para birimleri ASLA karıştırılmadan gruplanır (ör. Concierge'in EUR
   // rezervasyonu ile restoranın ₺ adisyonu tek bir sayıda toplanamaz — bu,
   // misafirin oda hesabında yanlış tutar/birim görmesine yol açan hataydı).
@@ -1991,9 +1923,8 @@ exports.getGuestStay = onCall({ region: REGION }, async (request) => {
   // kaynağa göre o zamanki gerçek varsayılana düşülür (concierge→EUR,
   // restaurant→TRY) — yeni yazımların hepsi artık currency taşıyor.
   const folioGroups = {}; // { EUR: {total,count,items}, TRY: {...} }
-  if (chargesSnap) {
-    const charges = [];
-    chargesSnap.forEach((doc) => charges.push(doc.data() || {}));
+  if (!chargesSnap.empty) {
+    const charges = chargesSnap.docs.map(doc => doc.data());
     // Ekstre ayrıntısı: restoran harcamasının ADİSYONU (kalemler, KDV,
     // indirim) ve concierge harcamasının REZERVASYONU tek getAll ile okunur.
     // Okunamazsa ekstre ayrıntısız (yalnızca tutar/kaynak) döner — misafir
@@ -2027,25 +1958,8 @@ exports.getGuestStay = onCall({ region: REGION }, async (request) => {
   }
   const folioByCurrency = Object.values(folioGroups).sort((a, b) => b.total - a.total);
 
-  let resSnap;
-  try {
-    resSnap = await db.collection('reservations')
-      .where('tenantId', '==', tenant)
-      .where('guestName', '==', String(guest.name || ''))
-      .limit(50)
-      .get();
-  } catch (e) {
-    resSnap = null;
-  }
-  const reservations = [];
-  if (resSnap) {
-    resSnap.forEach((doc) => {
-      // Onay no, tutar, ön ödeme, kalan bakiye ve oda hesabına yansıma da
-      // döner; personelin dahili notu (`notes`) DÖNMEZ (bkz. guest-stay.js).
-      reservations.push(guestStay.reservationView(doc.data() || {}));
-    });
-    reservations.sort((a, b) => a.date < b.date ? -1 : (a.date > b.date ? 1 : 0));
-  }
+  const reservations = resSnap.docs.map(doc => guestStay.reservationView(doc.data()))
+    .sort((a, b) => a.date < b.date ? -1 : (a.date > b.date ? 1 : 0));
 
   return {
     ok: true,

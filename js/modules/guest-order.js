@@ -39,13 +39,12 @@
     const DEMO = params.has('demo');
 
     let sessionUnsub = null, activeStay = null, expiryTimer = null, stayReady = false;
-    let CART_KEY, VERIFY_KEY, GUEST_KEY, SURNAME_KEY, COOLDOWN_KEY;
+    let CART_KEY, VERIFY_KEY, GUEST_KEY, COOLDOWN_KEY;
     function recomputeKeys() {
         const r = DEMO ? (ROOM || 'x') : (activeStay?.stayId || 'unverified');
         CART_KEY = `go2_cart_${TENANT}_${r}`;
-        VERIFY_KEY = DEMO ? `go2_verify_${TENANT}_${r}` : `go3_verify_${TENANT}`;
+        VERIFY_KEY = DEMO ? `go2_verify_${TENANT}_${r}` : `go4_verify_${TENANT}`;
         GUEST_KEY = `go2_guest_${TENANT}_${r}`;
-        SURNAME_KEY = `go2_surname_${TENANT}_${r}`;
         COOLDOWN_KEY = `go2_cd_${TENANT}_${r}`;
     }
     recomputeKeys();
@@ -380,15 +379,6 @@
         guestName = String(n || '').trim();
         try { guestName ? localStorage.setItem(GUEST_KEY, guestName) : localStorage.removeItem(GUEST_KEY); } catch (e) {}
     }
-    // Doğrulamada girilen soyadı saklanır — Konaklama sekmesi gibi sonradan
-    // sunucu-taraflı yeniden doğrulama gerektiren çağrılarda (getGuestStay)
-    // tekrar kullanılır.
-    function loadSurname() { try { return localStorage.getItem(SURNAME_KEY) || ''; } catch (e) { return ''; } }
-    function setSurname(s) {
-        s = String(s || '').trim();
-        try { s ? localStorage.setItem(SURNAME_KEY, s) : localStorage.removeItem(SURNAME_KEY); } catch (e) {}
-    }
-
     // ── Price ──────────────────────────────────────────────────
     function priceOf(it) { const p = Number(it && it.price) || 0; return p > 0 ? p : 0; }
     function pricesOn() { return !!config.showPrices; }
@@ -824,7 +814,7 @@
         if (name === 'services') renderServices();
         if (name === 'cart') renderCart();
         if (name === 'orders' && !opts.keepTrack) showOrderList();
-        if (name === 'profile') { renderProfile(); loadStay(); }
+        if (name === 'profile') { stayData = null; renderProfile(); loadStay(); }
         updateCartPill();
         renderLive();
         const sc = $(SCREENS[name]);
@@ -1003,11 +993,6 @@
     function closeMenus() { closeSheet('goMenusSheet', 'goMenusBackdrop'); }
 
     // ── Konaklama (Profil içinde: konaklama kartı + Oda Hesabım + rezervasyonlar) ─
-    // Tek bir sunucu-taraflı doğrulanmış çağrı (getGuestStay) ile gelir; soyadı
-    // gate'te girildiğinde saklanır (SURNAME_KEY). Doğrulama yoksa "doğrulama
-    // gerekli" gösterilir ve tek dokunuşla kapı açılır. Sunucu ekstreyi adisyon
-    // ve rezervasyon ayrıntısıyla döndürür (functions/guest-stay.js); eski bir
-    // sunucu sürümü bu alanları döndürmezse arayüz ayrıntısız da çalışır.
     let stayData = null, stayState = 'idle'; // idle | loading | error
     const RES_TYPE_KEY = { Restaurant: 'restaurant', Beach: 'beach', Transfer: 'transfer', Flower: 'flower', Cake: 'cake', Boat: 'boat', Tour: 'tour' };
     const RES_TYPE_IC = { Restaurant: 'utensils', Beach: 'sun', Transfer: 'car', Flower: 'flower', Cake: 'cake', Boat: 'anchor', Tour: 'compass' };
@@ -1066,7 +1051,7 @@
         const n = dayDiff(r.date);
         return n !== null && n < 0;
     }
-    function canLoadStay() { return DEMO || (!!fns && !!ROOM && !!loadSurname()); }
+    function canLoadStay() { return DEMO || (!!fns && isVerified()); }
 
     // Konaklama kartı: giriş → çıkış, gece sayısı ve konaklamanın ilerleyişi.
     function stayCardHtml(s) {
@@ -1170,12 +1155,19 @@
         if (stayData || stayState === 'loading' || !canLoadStay()) { renderStay(); return; }
         stayState = 'loading'; renderStay();
         const requestedStay = activeStay;
-        fns.httpsCallable('getGuestStay')({ tenant: TENANT, room: ROOM, surname: loadSurname() }).then(res => {
+        fns.httpsCallable('getGuestStay')({
+            tenant: TENANT, guestId: requestedStay.guestId, stayId: requestedStay.stayId
+        }).then(res => {
             if (requestedStay !== activeStay) return;
             if (res && res.data && res.data.ok) { stayData = res.data; stayState = 'idle'; }
             else stayState = 'error';
             renderStay();
-        }).catch(() => { if (requestedStay === activeStay) { stayState = 'error'; renderStay(); } });
+        }).catch(error => {
+            if (requestedStay !== activeStay) return;
+            if (error.code === 'functions/permission-denied') { endStay(); return; }
+            stayState = 'error';
+            renderStay();
+        });
     }
     // Ana sayfadaki "Konaklama" kısayolu Profil sekmesine götürür (konaklama
     // bilgileri ayrı bir sheet değil, Profil'in bir bölümü).
@@ -2018,7 +2010,8 @@
         $('goSubmit').disabled = false;
         $('goSubmitLabel').textContent = t('guest.cart.submit');
         $('goTrack').innerHTML = '';
-        $('goGateBirthYear').value = '';
+        $('goGateErr').textContent = '';
+        $('goGateBirthDate').value = '';
         $('goGateSurname').value = '';
         $('goLiveBar').innerHTML = '';
         delete $('goLiveBar').dataset.track;
@@ -2036,7 +2029,7 @@
         if (activeStay && stored?.stayId === activeStay.stayId && stored.e === activeStay.e) clearVerified();
         if (activeStay && (!stored || stored.e === activeStay.e)) {
             try {
-                for (const key of [GUEST_KEY, SURNAME_KEY, CART_KEY, COOLDOWN_KEY]) localStorage.removeItem(key);
+                for (const key of [GUEST_KEY, CART_KEY, COOLDOWN_KEY]) localStorage.removeItem(key);
             } catch (e) {}
         }
         resetStay();
@@ -2065,7 +2058,7 @@
             { includeMetadataChanges: true }, snap => {
                 if (activeStay !== stay || snap.metadata.fromCache) return;
                 const session = snap.data();
-                if (!session || session.tenantId !== TENANT || session.guestId !== stay.guestId ||
+                if (!session || session.verifiedBy !== 'birthDate' || session.tenantId !== TENANT || session.guestId !== stay.guestId ||
                     session.stayId !== stay.stayId || session.room !== stay.room) endStay();
             }, () => { if (activeStay === stay) endStay(); });
         ordersUnsub = stayOrders(db, TENANT, stay).onSnapshot({ includeMetadataChanges: true }, snap => {
@@ -2076,7 +2069,6 @@
                 try { localStorage.setItem(VERIFY_KEY, JSON.stringify(stay)); } catch (e) {}
                 loadCart();
                 if (identity) {
-                    setSurname(identity.surname);
                     setGuestName(identity.name);
                 } else loadGuestName();
                 closeGate();
@@ -2106,6 +2098,7 @@
         const bell = $('goBellDot'); if (bell) bell.hidden = active === 0;
         const nb = $('goNavBadge'); if (nb) { nb.hidden = active === 0; nb.textContent = active; }
         renderLive();
+        if (currentTab === 'home') renderQuick();
         if (currentTab === 'orders') {
             if (trackingId && !$('goTrack').classList.contains('go-hidden')) renderTracking();
             else showOrderList();
@@ -2443,23 +2436,22 @@
         $('goGate').classList.remove('show');
         $('goGate').setAttribute('aria-hidden', 'true');
     }
+    function todayInIstanbul() {
+        return new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Istanbul' });
+    }
     async function doVerify() {
         const surname = ($('goGateSurname').value || '').trim();
-        const byRaw = ($('goGateBirthYear').value || '').trim();
-        const birthYear = parseInt(byRaw, 10);
+        if ($('goGateBtn').disabled) return;
+        const input = $('goGateBirthDate');
+        input.max = todayInIstanbul();
+        const birthDate = input.value;
         const err = $('goGateErr'); const setErr = m => err.textContent = m || '';
-        if (surname.length < 2) { setErr(t('guest.gate.needSurname')); return; }
-        const thisYear = new Date().getFullYear();
-        if (!byRaw || !isFinite(birthYear) || birthYear < 1900 || birthYear > thisYear) { setErr(t('guest.gate.needBirthYear')); return; }
+        if (!surname) { setErr(t('guest.gate.needSurname')); return; }
+        if (!birthDate || !input.checkValidity()) { setErr(t('guest.gate.needBirthDate')); return; }
         setErr('');
         const btn = $('goGateBtn'), lbl = $('goGateBtnLabel');
         btn.disabled = true; lbl.textContent = t('guest.gate.checking');
         const fail = m => { btn.disabled = false; lbl.textContent = t('guest.gate.submit'); setErr(m); buzz(70); };
-        // room ARTIK istemciden gelmiyor — sunucu (verifyGuestIdentity),
-        // soyad+doğum yılını guestDirectory ile eşleştirip misafirin GERÇEK
-        // odasını döner. QR'ın URL'sindeki eski room= değeri (varsa) yalnızca
-        // ilk yüklemede sepet anahtarı bağlamı için kullanılmıştı; güvenlik
-        // açısından hiç güvenilmiyordu ve burada tamamen göz ardı edilir.
         const acceptDemo = (room, name) => {
             // ROOM ilk kez atanıyorsa (önceden boştu, genel 'x' anahtarı
             // altında bir sepet olabilir) bu sepeti yeni oda-bazlı anahtara
@@ -2472,7 +2464,7 @@
             ROOM = room; recomputeKeys();
             if (wasFirstAssignment && cartBeforeSwitch.length) { cart = cartBeforeSwitch; saveCart(); }
             else { loadCart(); }
-            setVerified(); setSurname(surname);
+            setVerified();
             if (name) setGuestName(name);
             btn.disabled = false; lbl.textContent = t('guest.gate.submit');
             closeGate(); applyConfig(); renderAll();
@@ -2481,7 +2473,7 @@
         try {
             if (DEMO) { await new Promise(r => setTimeout(r, 500)); acceptDemo(ROOM || '101', titleCase(surname)); return; }
             if (!fns) { fail(t('guest.gate.noConnectionRetry')); return; }
-            const res = await fns.httpsCallable('verifyGuestIdentity')({ tenant: TENANT, surname, birthYear });
+            const res = await fns.httpsCallable('verifyGuestIdentity')({ tenant: TENANT, surname, birthDate });
             if (!res || !res.data || !res.data.ok) {
                 // Sunucu artık RED NEDENİNİ dönüyor. Eskiden hepsi tek mesaja
                 // ("bilgiler eşleşmedi") iniyordu: hız sınırına takılan ya da
@@ -2501,7 +2493,7 @@
             btn.disabled = false;
             lbl.textContent = t('guest.gate.submit');
             listenOrders({ room, guestId, stayId, u: currentUid(), e: expires },
-                { surname, name: res.data.guestName || '' });
+                { name: res.data.guestName || '' });
         } catch (e) { console.error('verify failed', e); fail(t('guest.gate.failed')); }
     }
     function titleCase(s) { return String(s || '').toLocaleLowerCase('tr-TR').replace(/(^|\s)\S/g, c => c.toLocaleUpperCase('tr-TR')); }
@@ -2626,15 +2618,14 @@
         const su = $('goGateSurname');
         if (su) su.addEventListener('input', () => {
             const p = su.selectionStart;
-            var v = su.value.toLocaleUpperCase('tr-TR');
+            var v = su.value.replace(/[’‘]/g, "'").toLocaleUpperCase('tr-TR');
             try { v = v.replace(/[^\p{L} \-']/gu, ''); }
             catch (e) { v = v.replace(/[^A-ZÇĞİÖŞÜ \-']/g, ''); } // \p{L} desteklemeyen eski tarayıcı
             su.value = v;
             try { su.setSelectionRange(p, p); } catch (e) {}
         });
-        const by = $('goGateBirthYear');
-        if (by) by.addEventListener('input', () => { const v = by.value.replace(/\D/g, '').slice(0, 4); if (v !== by.value) by.value = v; });
-        ['goGateSurname', 'goGateBirthYear'].forEach(id => { const el = $(id); if (el) el.addEventListener('keydown', e => { if (e.key === 'Enter') doVerify(); }); });
+        $('goGateBirthDate').max = todayInIstanbul();
+        ['goGateSurname', 'goGateBirthDate'].forEach(id => { const el = $(id); if (el) el.addEventListener('keydown', e => { if (e.key === 'Enter') doVerify(); }); });
     }
 
     // ── Go ─────────────────────────────────────────────────────

@@ -12,16 +12,25 @@ const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 // transport, clock, lookup throttling and event delivery are simulated.
 function handlers(db) {
     const source = read('functions/index.js');
-    const body = source.slice(source.indexOf('exports.verifyGuestIdentity ='),
+    const body = source.slice(source.indexOf('function guestBirthDate('),
         source.indexOf('function guestOrderItemPatch'));
+    function handler(name) {
+        const start = source.indexOf('exports.' + name + ' = onCall(');
+        assert.ok(start >= 0, name);
+        return source.slice(start, source.indexOf('\n});', start) + 4);
+    }
+    const profile = handler('getGuestStay');
+    const rating = handler('submitItemRating');
+    const start = source.indexOf('function findOrderItemIndex');
+    const itemIndex = source.slice(start, source.indexOf('\n}', start) + 2);
     const register = (_, handler) => handler;
-    const normalize = name => name.toLowerCase();
+    const normalize = name => String(name || '').toLowerCase();
     return new Function('db', 'admin', 'onCall', 'onDocumentWritten', 'REGION',
-        '_istanbulToday', '_normTr', '_nameTokens', 'checkGuestLookupRateLimit',
-        'clearGuestLookupTarget', 'HttpsError',
-        'const exports = {};\n' + body + '\nreturn { ...exports, requireOrderStay };')(
+        '_istanbulToday', '_normTr', 'checkGuestLookupRateLimit', 'clearGuestLookupTarget',
+        'HttpsError', 'guestStay', 'orderBridge',
+        'const exports = {};\n' + body + itemIndex + rating + profile + '\nreturn { ...exports, requireOrderStay };')(
         db, firebase, register, register, 'test', () => '2026-12-04', normalize,
-        name => normalize(name).split(' '), () => true, () => {}, Error);
+        () => true, () => {}, Error, require('../functions/guest-stay'), require('../functions/order-bridge'));
 }
 
 test('QR orders follow a verified guest across devices and rooms until checkout', async t => {
@@ -46,7 +55,7 @@ test('QR orders follow a verified guest across devices and rooms until checkout'
         const directory = window.GuestDirectory;
         async function verify(uid, surname) {
             const result = await api.verifyGuestIdentity({
-                auth: { uid }, data: { tenant: 'hotel', surname, birthYear: 1990 }
+                auth: { uid }, data: { tenant: 'hotel', surname, birthDate: '1990-06-23' }
             });
             assert.equal(result.ok, true);
             return result;
@@ -54,12 +63,25 @@ test('QR orders follow a verified guest across devices and rooms until checkout'
         const guest = await directory.syncGuestStatus('Test Guest', { room: '101' });
         const ref = db.doc('guestDirectory/' + guest.id);
         await ref.update({ birthYear: 1990 });
+        const attempt = data => api.verifyGuestIdentity({
+            auth: { uid: 'first' }, data: { tenant: 'hotel', surname: 'Guest', ...data }
+        });
+        assert.equal((await attempt({ birthDate: '1990-06-23' })).ok, false);
+        await ref.update({ birthDate: '23/06/1990' });
+        assert.equal((await attempt({ birthYear: 1990 })).ok, false);
+        for (const birthDate of ['1990-06-24', '1990-07-23', '1990-02-30', '2099-01-01']) {
+            assert.equal((await attempt({ birthDate })).ok, false);
+        }
+        assert.equal((await attempt({ surname: 'Test', birthDate: '1990-06-23' })).ok, false);
+        const twin = await db.collection('guestDirectory').add((await ref.get()).data());
+        assert.equal((await attempt({ birthDate: '1990-06-23' })).reason, 'ambiguous');
+        await twin.delete();
         const first = await verify('first', 'Guest');
         const order = {
             tenantId: 'hotel', guestId: guest.id, stayId: first.stayId, room: '101',
             sessionUid: 'first', status: 'pending', items: [{ name: 'Water' }]
         };
-        await phone.collection('guestOrders').add(order);
+        const orderRef = await phone.collection('guestOrders').add(order);
         const count = async (device, stay) => (await query(device, 'hotel', stay).get()).size;
         assert.equal(await count(phone, first), 1);
         await directory.syncGuestStatus('Test Guest', { guestId: guest.id, room: '205' });
@@ -67,6 +89,22 @@ test('QR orders follow a verified guest across devices and rooms until checkout'
         assert.equal(moved.room, '205');
         assert.equal(await count(other, moved), 1);
         await db.runTransaction(tx => api.requireOrderStay(tx, 'second', order));
+
+        const profile = (uid, stay = moved) => api.getGuestStay({
+            auth: { uid }, data: { tenant: 'hotel', guestId: stay.guestId, stayId: stay.stayId }
+        });
+        for (const stayId of [first.stayId, 'previous']) {
+            const identity = { tenantId: 'hotel', guestId: guest.id, stayId, room: '101' };
+            await db.collection('folioCharges').add({ ...identity, amount: 25, status: 'open', currency: 'TRY' });
+            await db.collection('reservations').add({ ...identity, guestName: 'Test Guest', date: '2026-12-05' });
+        }
+        const summary = await profile('second');
+        assert.equal(summary.folio[0].total, 25);
+        assert.equal(summary.reservations.length, 1);
+        await db.doc(orderRef.path).update({ items: [{ name: 'Water', status: 'completed' }] });
+        await api.submitItemRating({ auth: { uid: 'second' },
+            data: { orderId: orderRef.id, itemId: 'i0', stars: 5 } });
+        assert.equal((await db.doc(orderRef.path).get()).data().items[0].rating, 5);
 
         const session = other.doc('verifiedGuestSessions/second');
         const before = await ref.get();
@@ -92,11 +130,26 @@ test('QR orders follow a verified guest across devices and rooms until checkout'
         await api.refreshGuestOrderSessions(checkout);
         assert.equal((await ref.get()).data().activeStayId, next.stayId);
         assert.equal(await count(phone, returning), 0);
+        await assert.rejects(profile('first', first));
+        assert.deepEqual((await profile('first', returning)).folio, []);
+        assert.deepEqual((await profile('first', returning)).reservations, []);
         await assert.rejects(db.runTransaction(tx => api.requireOrderStay(tx, 'first', order)));
 
         const replacement = await directory.syncGuestStatus('New Visitor', { room: '205' });
-        await db.doc('guestDirectory/' + replacement.id).update({ birthYear: 1990 });
+        await db.doc('guestDirectory/' + replacement.id).update({ birthDate: '1990-06-23' });
         assert.equal(await count(other, await verify('second', 'Visitor')), 0);
         assert.equal((await db.collection('guestOrders').get()).size, 1);
+
+        const oldGuest = await ref.get();
+        await ref.update({ birthDate: '1990-06-24' });
+        const corrected = await ref.get();
+        await api.refreshGuestOrderSessions({
+            params: { guestId: guest.id },
+            data: {
+                before: oldGuest,
+                after: { data: () => corrected.data(), updateTime: firebase.firestore.Timestamp.now() }
+            }
+        });
+        assert.equal((await db.doc('verifiedGuestSessions/first').get()).exists, false);
     });
 });
