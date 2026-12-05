@@ -163,3 +163,15 @@ test('new stay does not inherit missing identity from previous stay',async()=>{
  const g=(await guest(next).get()).data();
  assert.equal(g.surname,'');assert.equal(g.birthDate,'');assert.equal(g.activeStayId,next.stayId);
 });
+
+test('expired overall scheduler deadline preserves CRM records and releases tenant lease',async()=>{
+ const r=await prepareRunner();
+ const oldGuest=(await guest(r).get()).data(),oldStay=(await stay(r).get()).data();
+ let calls=0;
+ const result=await runTenant(db,fv,'hotel-a',{...remote(async()=>{calls++;throw Error('unexpected API call');}),deadlineMs:Date.now()-1});
+ assert.equal(result.status,'FAILED');assert.equal(calls,0);
+ assert.deepEqual((await guest(r).get()).data(),oldGuest);
+ assert.deepEqual((await stay(r).get()).data(),oldStay);
+ assert.equal((await db.collection('pmsSyncLocks').doc('hotel-a').get()).exists,false);
+ assert.equal((await db.collection('pmsSyncStatus').doc('hotel-a').get()).data().status,'FAILED');
+});
