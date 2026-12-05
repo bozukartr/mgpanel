@@ -17,15 +17,17 @@ async function runTenant(db,fieldValue,tenantId,deps){
   try{
     const cfg=(await db.collection('pmsConfig').doc(tenantId).get()).data();
     const tenant=(await db.collection('tenants').doc(tenantId).get()).data();
-    if(!tenant||tenant.archived||tenant.suspended||!cfg||cfg.provider!=='mews'||!cfg.enabled||cfg.syncEnabled!==true)return {status:'DISABLED'};
+    if(!tenant||tenant.archived||tenant.suspended||!cfg||cfg.provider!=='mews'||!cfg.enabled||cfg.syncEnabled!==true){status='DISABLED';return {status};}
     const plan=await previewSync(db,tenantId,cfg,deps);
     counts.issues=plan.issues.length;
+    if(counts.issues)status='PARTIAL';
     // Bounded writes; subsequent runs recompute from current PMS state.
     for(const action of plan.actions.slice(0,100)){
       if(Date.now()-started>120000){status='PARTIAL';break;}
       const result=await applyAction(db,fieldValue,action,{...cfg,tenantId,leaseId:owner});
       counts[result]=(counts[result]||0)+1;
-      if(['LEASE_LOST','CONFIG_CHANGED'].includes(result)){status='PARTIAL';break;}
+      if(!['CHECKED_IN','UPDATED','CHECKED_OUT'].includes(result))status='PARTIAL';
+      if(['LEASE_LOST','CONFIG_CHANGED','TENANT_DISABLED'].includes(result))break;
     }
     if(plan.actions.length>100)status='PARTIAL';
     return {status,counts};
