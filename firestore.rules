@@ -62,6 +62,7 @@ service cloud.firestore {
         && g.tenantId.trim().lower() == s.tenantId
         && g.get('status', 'in_house') in ['in_house', '']
         && g.activeStayId == s.stayId
+        && g.get('qrIdentityRevision', '') == s.get('qrIdentityRevision', '')
         && (g.get('checkOut', '') == s.checkout || (g.checkOut == null && s.checkout == ''))
         && string(g.room).trim() == s.room
         && (!creating || order.room == s.room);
