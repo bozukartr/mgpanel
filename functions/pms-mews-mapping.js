@@ -2,6 +2,13 @@
 
 // Pure mapping: no database writes, no inferred guest identities.
 // Caller must select an accommodation service and explicitly map its resources.
+function normalizeBirthDate(value){
+  if(typeof value!=='string')return '';
+  const match=value.match(/^(\d{4}-\d{2}-\d{2})(?:T.*)?$/);
+  if(!match)return '';
+  const day=match[1],d=new Date(day+'T00:00:00Z');
+  return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===day&&day>='1900-01-01'&&day<=new Date().toISOString().slice(0,10)?day:'';
+}
 function mapStays({reservations, resources, companionships, customers, serviceId, roomMap, timeZone}) {
   if (!serviceId || !timeZone || !(roomMap instanceof Map)) throw new Error('Missing Mews mapping scope');
   const format = new Intl.DateTimeFormat('en-CA', {timeZone, year:'numeric', month:'2-digit', day:'2-digit'});
@@ -38,7 +45,10 @@ function mapStays({reservations, resources, companionships, customers, serviceId
       const c = profiles.get(id);
       const name = c && [c.FirstName,c.LastName].filter(x=>typeof x==='string' && x.trim()).join(' ').trim();
       if (!name) { issues.push({reservationId:r.Id,code:'MISSING_PROFILE',customerId:id}); continue; }
-      guests.push({customerId:id,name,room,checkIn,checkOut});
+      const surname=typeof c.LastName==='string'?c.LastName.trim():'';
+      const birthDate=normalizeBirthDate(c.BirthDate);
+      if(!surname||!birthDate)issues.push({reservationId:r.Id,code:'QR_IDENTITY_MISSING',customerId:id});
+      guests.push({customerId:id,name,room,checkIn,checkOut,surname,birthDate});
     }
     const expected = Array.isArray(r.PersonCounts) ? r.PersonCounts.reduce((n,p)=>n+(Number.isInteger(p.Count)&&p.Count>0?p.Count:0),0) : null;
     if (expected !== null && expected > guests.length) issues.push({reservationId:r.Id,code:'UNNAMED_GUESTS',count:expected-guests.length});
@@ -46,4 +56,4 @@ function mapStays({reservations, resources, companionships, customers, serviceId
   }
   return {stays:results,issues};
 }
-module.exports = {mapStays};
+module.exports = {mapStays,normalizeBirthDate};
