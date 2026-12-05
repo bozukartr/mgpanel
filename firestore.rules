@@ -206,10 +206,63 @@ service cloud.firestore {
       allow read: if readOwnTenant();
       allow create, update, delete: if false;
     }
+    // Workflow authority is checked against the stored staff record, never
+    // client storage. Preserve cross-department creation and ordinary notes.
+    function workflowStaff() {
+      let u = get(/databases/$(database)/documents/systemUsers/$(request.auth.uid)).data;
+      return isStaff() && u.get('active', true) != false && u.get('disabled', false) != true;
+    }
+    function workflowDeptKey(value) {
+      let d = value.trim().lower();
+      return d in ['kat hizmetleri', 'housekeeping', 'kat hizmetlerı'] ? 'housekeeping'
+        : d in ['ön büro', 'front desk', 'front office', 'resepsiyon'] ? 'front'
+        : d in ['teknik', 'engineering', 'teknik servis', 'teknık', 'teknık servıs'] ? 'engineering'
+        : d in ['yiyecek & içecek', 'yiyecek & i̇çecek', 'food & beverage', 'mutfak'] ? 'fnb'
+        : d;
+    }
+    function workflowSameDept(data) {
+      let u = get(/databases/$(database)/documents/systemUsers/$(request.auth.uid)).data;
+      let d = data.get('department', '').trim();
+      return d == '' || (u.get('department', '').trim() != ''
+        && workflowDeptKey(u.department) == workflowDeptKey(d));
+    }
+    function workflowOwner(data) {
+      let owner = data.get('acknowledgedBy', '');
+      return owner == null || owner == '' ? workflowSameDept(data)
+        : owner.lower() == callerUsername().lower();
+    }
+    function workflowUpdate() {
+      let a = resource.data;
+      let b = request.resource.data;
+      let oldStatus = a.get('status', 'Following');
+      let newStatus = b.get('status', 'Following');
+      let changed = b.diff(a).affectedKeys();
+      return workflowStaff() && (
+        isManagerOrAdmin() ||
+        (!changed.hasAny(['tenantId', 'department', 'source', 'orderId', 'itemId', 'guestId', 'stayId'])
+          && (
+            (!changed.hasAny(['status', 'acknowledgedBy', 'acknowledgedAt', 'acknowledgedDept', 'completedBy', 'completedAt']))
+            || (oldStatus == 'Following' && newStatus == 'InProgress'
+              && workflowSameDept(a) && b.get('acknowledgedBy', '') == callerUsername()
+              && !changed.hasAny(['completedBy', 'completedAt']))
+            || (oldStatus in ['Following', 'InProgress'] && newStatus == 'Solved'
+              && workflowOwner(a) && b.get('completedBy', '') == callerUsername()
+              && (oldStatus == 'Following'
+                ? (b.get('acknowledgedBy', '') == a.get('acknowledgedBy', '') ||
+                   b.get('acknowledgedBy', '') == callerUsername())
+                : !changed.hasAny(['acknowledgedBy', 'acknowledgedAt', 'acknowledgedDept'])))
+            || (oldStatus == 'Solved' && newStatus in ['Following', 'InProgress']
+              && a.get('completedBy', '') == callerUsername()
+              && b.get('completedBy', null) == null && b.get('completedAt', null) == null
+              && !changed.hasAny(['acknowledgedBy', 'acknowledgedAt', 'acknowledgedDept']))
+          )
+        )
+      );
+    }
     match /guestLogs/{id} {
       allow read:   if readOwnTenant();
       allow create: if writeOwnTenant();
-      allow update: if readOwnTenant() && writeOwnTenant();
+      allow update: if readOwnTenant() && writeOwnTenant() && (isSuperAdmin() || workflowUpdate());
       allow delete: if readOwnTenant();
     }
     // PMS identity and lifecycle are server-owned. Manual records retain
