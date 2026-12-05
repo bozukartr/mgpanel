@@ -746,10 +746,12 @@ exports.pmsTestConfig = onCall({ region: REGION, timeoutSeconds: 20, secrets: [P
   // taşınır; pmsRunLookup'un tek decrypt adımı hem bunu hem taze/düz metin
   // test değerini doğru şekilde ele alır.
   let effectiveCfg = cfg;
+  let existingMews = {};
   if (tenantId) {
     const existingSnap = await db.collection('pmsConfig').doc(tenantId).get();
     const existing = existingSnap.exists ? existingSnap.data() : null;
     if (existing) {
+      existingMews = existing;
       if (!cfg.apiKey && existing.apiKey) effectiveCfg = Object.assign({}, effectiveCfg, { apiKey: existing.apiKey });
       if (cfg.authType === 'oauth2' && (!cfg.oauth2 || !cfg.oauth2.clientSecret) && existing.oauth2 && existing.oauth2.clientSecret) {
         effectiveCfg = Object.assign({}, effectiveCfg, { oauth2: Object.assign({}, cfg.oauth2, { clientSecret: existing.oauth2.clientSecret }) });
@@ -778,6 +780,7 @@ exports.pmsTestConfig = onCall({ region: REGION, timeoutSeconds: 20, secrets: [P
     effectiveCfg.extraHeaders = eh;
   }
 
+  if (cfg.provider === 'mews') Object.assign(effectiveCfg, mewsConfigFields(cfg, existingMews));
   try {
     const result = await pmsRunLookup(Object.assign({}, effectiveCfg, { enabled: true }), query, tenantId, { test: true });
     if (tenantId) {
@@ -800,6 +803,36 @@ exports.pmsTestConfig = onCall({ region: REGION, timeoutSeconds: 20, secrets: [P
 // are encrypted here (never stored in plaintext, see PMS_CRED_ENC_KEY) — a
 // blank secret field means "keep the existing one" (the client no longer
 // reads secrets back to display them, see superadmin.js openPmsModal).
+// Mews credentials are encrypted on the server; blank values retain only
+// credentials from the same provider and environment.
+function mewsConfigFields(cfg, existing) {
+  const baseUrl = String(cfg.baseUrl || '').trim().replace(/\/+$/, '');
+  if (!['https://api.mews-demo.com/api/connector/v1','https://api.mews.com/api/connector/v1'].includes(baseUrl)) {
+    throw new HttpsError('invalid-argument', 'Mews ortamı geçersiz.');
+  }
+  const prior = existing && existing.provider === 'mews' && existing.baseUrl === baseUrl ? existing : {};
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const enterpriseId = String(cfg.enterpriseId || '').trim();
+  const serviceId = String(cfg.serviceId || '').trim();
+  const timeZone = String(cfg.timeZone || '').trim();
+  if (!uuid.test(enterpriseId) || !uuid.test(serviceId)) throw new HttpsError('invalid-argument', 'Mews otel ve hizmet kimlikleri gerekli.');
+  try { new Intl.DateTimeFormat('en', { timeZone }); } catch (_) { throw new HttpsError('invalid-argument', 'Saat dilimi geçersiz.'); }
+  if (!cfg.roomMap || typeof cfg.roomMap !== 'object' || Array.isArray(cfg.roomMap)) throw new HttpsError('invalid-argument', 'Oda eşleştirmesi gerekli.');
+  const entries = Object.entries(cfg.roomMap);
+  if (entries.length > 2000 || entries.some(([id, room]) => !uuid.test(id) || typeof room !== 'string' || !room.trim() || room.length > 20)) throw new HttpsError('invalid-argument', 'Oda eşleştirmesi geçersiz.');
+  const roomMap = Object.fromEntries(entries.map(([id,room]) => [id,room.trim()]));
+  if (new Set(Object.values(roomMap)).size !== entries.length) throw new HttpsError('invalid-argument', 'Bir Hotizy odasına birden fazla Mews odası eşlenemez.');
+  const sameScope = prior.enterpriseId === enterpriseId;
+  const tokens = {};
+  for (const key of ['clientToken','accessToken']) {
+    const value = String(cfg[key] || '').trim();
+    if (value.length > 512) throw new HttpsError('invalid-argument', 'Mews token uzunluğu geçersiz.');
+    tokens[key] = value ? pmsEncrypt(value) : (sameScope ? prior[key] : '');
+    if (!tokens[key]) throw new HttpsError('invalid-argument', 'Mews token bilgileri gerekli.');
+  }
+  return {baseUrl, enterpriseId, serviceId, timeZone, roomMap, ...tokens};
+}
+
 const PMS_MAP_FIELDS = ['name', 'room', 'checkIn', 'checkOut', 'vip', 'phone', 'email', 'birthDate'];
 exports.pmsSaveConfig = onCall({ region: REGION, secrets: [PMS_CRED_ENC_KEY] }, async (request) => {
   if (!request.auth) throw new HttpsError('unauthenticated', 'Giriş gerekli.');
@@ -815,7 +848,7 @@ exports.pmsSaveConfig = onCall({ region: REGION, secrets: [PMS_CRED_ENC_KEY] }, 
   const out = {
     enabled: !!cfg.enabled,
     presetId: String(cfg.presetId || ''),
-    provider: cfg.provider === 'generic' ? 'generic' : 'mock',
+    provider: ['generic','mews','mock'].includes(cfg.provider) ? cfg.provider : 'mock',
     authType: cfg.authType === 'oauth2' ? 'oauth2' : 'apikey',
     baseUrl: String(cfg.baseUrl || '').trim().slice(0, 300),
     searchPath: String(cfg.searchPath || '').trim().slice(0, 200),
@@ -837,6 +870,8 @@ exports.pmsSaveConfig = onCall({ region: REGION, secrets: [PMS_CRED_ENC_KEY] }, 
   if (out.provider === 'generic' && out.baseUrl && !/^https?:\/\//i.test(out.baseUrl)) {
     throw new HttpsError('invalid-argument', 'Base URL http:// veya https:// ile başlamalı.');
   }
+  if (out.provider === 'mews') Object.assign(out, mewsConfigFields(cfg, existing));
+  else Object.assign(out, {clientToken:'',accessToken:'',enterpriseId:'',serviceId:'',timeZone:'',roomMap:{}});
   const newApiKey = String(cfg.apiKey || '').trim();
   out.apiKey = newApiKey ? pmsEncrypt(newApiKey) : (existing.apiKey || '');
 
