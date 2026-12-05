@@ -52,7 +52,7 @@ async function applyAction(db,fieldValue,action,scope){
     }
     const meta={provider:'mews',tenantId:row.tenantId,enterpriseId:row.enterpriseId,serviceId:row.serviceId,customerId:row.customerId};
     const details={room:row.room,checkIn:row.checkIn,checkOut:row.checkOut,status:'in_house',resourceId:row.resourceId,reservationId:row.reservationId};
-    const guest={...meta,...details,name:row.name,surname:row.surname||'',birthDate:row.birthDate||'',nameKey:row.name.trim().toLocaleLowerCase('tr-TR'),activeStayId:row.stayId,lastUpdated:new Date().toISOString()};
+    const guest={...meta,...details,name:row.name,surname:row.surname||(g?.activeStayId===row.stayId?g.surname:'')||'',birthDate:row.birthDate||(g?.activeStayId===row.stayId?g.birthDate:'')||'',nameKey:row.name.trim().toLocaleLowerCase('tr-TR'),activeStayId:row.stayId,lastUpdated:new Date().toISOString()};
     const stay={...meta,...details,guestId:row.guestId,guestName:row.name};
     if(!ss.exists)stay.createdAt=fieldValue.serverTimestamp();
     tx.set(guestRef,guest,{merge:true});
