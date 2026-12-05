@@ -547,6 +547,10 @@ service cloud.firestore {
     match /pmsMewsThrottle/{tokenHash} {
       allow read, write: if false;
     }
+    // Identity completion audit is immutable to all client SDK users.
+    match /pmsIdentityAudit/{auditId} {
+      allow read, write: if false;
+    }
 
     // --- OAuth2 access token cache for the PMS adapter (short-lived bearer
     //     tokens). Split out of pmsConfig on purpose: pmsConfig is readable by
