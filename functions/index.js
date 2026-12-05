@@ -1925,6 +1925,69 @@ async function guestNoteRecipients(tx, order, item, linked) {
   if (!targets.length) targets = active.filter(d => orderBridge.sameDept(d.data().department, 'Ön Büro') || ['admin','manager'].includes(String(d.data().role || '').toLowerCase()));
   return targets.slice(0, 200);
 }
+// Durable per-item reminder. Transaction rechecks the current stay and both
+// workflow records, and commits the reminder marker with recipient notices.
+async function runServiceReminders(now = Date.now()) {
+  const due = await db.collection('guestLogs')
+    .where('reminderDueAtMs', '<=', now).orderBy('reminderDueAtMs').limit(100).get();
+  const result = { scanned: due.size, sent: 0, skipped: 0, deferred: 0, errors: 0 };
+  for (const doc of due.docs) {
+    try {
+      const outcome = await db.runTransaction(async tx => {
+        const log = (await tx.get(doc.ref)).data();
+        if (!log || !Number.isFinite(log.reminderDueAtMs) || log.reminderDueAtMs > now) return 'skipped';
+        const finish = reason => {
+          tx.update(doc.ref, { reminderDueAtMs: FieldValue.delete(), reminderOutcome: reason, reminderProcessedAt: FieldValue.serverTimestamp() });
+          return 'skipped';
+        };
+        if (log.source !== 'guest-order' || !log.orderId || !log.itemId ||
+            !['Following', 'InProgress'].includes(log.status) || !Number.isFinite(log.scheduledAtMs)) return finish('inactive');
+        const order = (await tx.get(db.collection('guestOrders').doc(log.orderId))).data();
+        const item = order?.items?.find(i => i.id === log.itemId && i.logId === doc.id);
+        if (!order || order.tenantId !== log.tenantId || !item ||
+            ['cancelled', 'completed'].includes(order.status) ||
+            !['pending', 'confirmed', 'in_progress'].includes(item.status || 'pending') ||
+            item.scheduledAtMs !== log.scheduledAtMs || !order.guestId) return finish('order_inactive');
+        const guest = (await tx.get(db.collection('guestDirectory').doc(order.guestId))).data();
+        if (!guest || !inHouse(guest) || guest.tenantId !== order.tenantId ||
+            guest.activeStayId !== order.stayId || String(guest.room) !== String(order.room)) return finish('stay_inactive');
+        const config = (await tx.get(db.collection('notifyConfig').doc(order.tenantId))).data() || {};
+        if (config.guestOrderEnabled === false) return finish('notifications_disabled');
+        const recipients = await guestNoteRecipients(tx, order, item, log);
+        if (!recipients.length) {
+          tx.update(doc.ref, { reminderDueAtMs: now + 5 * 60000, reminderOutcome: 'no_recipient' });
+          return 'deferred';
+        }
+        for (const recipient of recipients) {
+          const id = 'qr_reminder_' + crypto.createHash('sha256').update(JSON.stringify([doc.id, item.scheduledAtMs, recipient.id])).digest('hex');
+          tx.set(db.collection('notifications').doc(id), {
+            tenantId: order.tenantId, toUid: recipient.id, toUsername: recipient.data().username || '',
+            fromUid: 'system', fromUsername: 'Hotizy',
+            title: 'Planlanan hizmet hatırlatması · Oda ' + String(order.room || ''),
+            body: String(item.name || '') + ' — ' + item.preferredDate + ' ' + item.preferredTime,
+            recordId: doc.id, type: 'request', read: false, createdAt: FieldValue.serverTimestamp()
+          });
+        }
+        tx.update(doc.ref, { reminderDueAtMs: FieldValue.delete(), reminderOutcome: 'sent', reminderSentAt: FieldValue.serverTimestamp() });
+        return 'sent';
+      });
+      result[outcome]++;
+    } catch (e) { result.errors++; console.error('service reminder failed', doc.id, e); }
+  }
+  return result;
+}
+exports.scheduledServiceReminders = require('firebase-functions/v2/scheduler').onSchedule({
+  region: REGION, schedule: 'every 1 minutes', timeoutSeconds: 120, maxInstances: 1
+}, async () => { console.log('service reminders', await runServiceReminders()); });
+
+// Only the local emulator exposes the deterministic test entry point.
+if (process.env.FUNCTIONS_EMULATOR === 'true') {
+  exports.testServiceReminders = onCall({ region: REGION }, async request => {
+    if (process.env.FUNCTIONS_EMULATOR !== 'true' || !request.auth) throw new HttpsError('permission-denied', 'Test only.');
+    return runServiceReminders();
+  });
+}
+
 function writeGuestNoteNotifications(tx, recipients, order, orderId, item, revision, note) {
   for (const recipient of recipients) {
     const id = 'qr_note_' + crypto.createHash('sha256').update(JSON.stringify([orderId, item.id, revision, recipient.id])).digest('hex');
