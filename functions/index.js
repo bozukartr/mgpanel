@@ -1922,6 +1922,7 @@ exports.updateGuestOrderItem = onCall({ region: REGION }, async (request) => {
   const itemId = String(d.itemId || '').trim().slice(0, 200);
   if (!orderId || !itemId) throw new HttpsError('invalid-argument', 'orderId/itemId gerekli.');
   const patch = guestOrderItemPatch(d.patch);
+  const noteOnly = d.patch && Object.keys(d.patch).length === 1 && typeof d.patch.note === 'string';
   if (!patch) throw new HttpsError('invalid-argument', 'Geçersiz değişiklik.');
 
   const orderRef = db.collection('guestOrders').doc(orderId);
@@ -1931,12 +1932,12 @@ exports.updateGuestOrderItem = onCall({ region: REGION }, async (request) => {
       if (!orderSnap.exists) throw new HttpsError('not-found', 'Sipariş bulunamadı.');
       const order = orderSnap.data() || {};
       await requireOrderStay(tx, request.auth.uid, order);
-      if (order.status === 'cancelled') throw new HttpsError('failed-precondition', 'Bu sipariş iptal edilmiş.');
+      if (['cancelled', 'completed'].includes(order.status)) throw new HttpsError('failed-precondition', 'Bu sipariş iptal edilmiş.');
       const items = Array.isArray(order.items) ? order.items.slice() : [];
       const idx = findOrderItemIndex(items, itemId);
       if (idx === -1) throw new HttpsError('not-found', 'Kalem bulunamadı.');
       const cur = items[idx];
-      if (!itemStatusEditable(cur)) {
+      if (!itemStatusEditable(cur) && !(noteOnly && cur.status === 'in_progress')) {
         throw new HttpsError('failed-precondition', 'Bu kalem artık düzenlenemez (personel üstlendi).');
       }
 
@@ -1946,7 +1947,7 @@ exports.updateGuestOrderItem = onCall({ region: REGION }, async (request) => {
         const logSnap = await tx.get(logRef);
         logExists = logSnap.exists && linkedBelongs(logSnap.data(), order, orderId);
         logSnapData = logExists ? logSnap.data() : null;
-        if (!canCancelItem(cur, logExists ? logSnap.data() : null)) {
+        if (!logExists || logSnapData.itemId !== itemId || (!canCancelItem(cur, logSnapData) && !(noteOnly && logSnapData.status === 'InProgress'))) {
           throw new HttpsError('failed-precondition', 'Bu kalem artık düzenlenemez (personel üstlendi).');
         }
       }
@@ -1956,14 +1957,18 @@ exports.updateGuestOrderItem = onCall({ region: REGION }, async (request) => {
         const resSnap = await tx.get(resRef);
         resExists = resSnap.exists && linkedBelongs(resSnap.data(), order, orderId);
         resSnapData = resExists ? resSnap.data() : null;
-        if (!canCancelItem(cur, resExists ? resSnap.data() : null)) {
+        if (!resExists || resSnapData.itemId !== itemId || (!canCancelItem(cur, resSnapData) && !(noteOnly && resSnapData.status === 'Confirmed'))) {
           throw new HttpsError('failed-precondition', 'Bu kalem artık düzenlenemez (personel üstlendi).');
         }
       }
 
+      if (!itemStatusEditable(cur) && !logExists && !resExists) {
+        throw new HttpsError('failed-precondition', 'Personel kaydı bulunamadı.');
+      }
       const updated = Object.assign({}, cur, patch);
       const noteChanged = Object.prototype.hasOwnProperty.call(patch, 'note') &&
         String(cur.note || '') !== String(updated.note || '');
+      if (noteOnly && !noteChanged) return;
       const recipients = noteChanged ? await guestNoteRecipients(tx, order, cur, logSnapData || resSnapData) : [];
       if (noteChanged) {
         updated.noteRevision = (Number(cur.noteRevision) || 0) + 1;
