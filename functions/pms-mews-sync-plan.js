@@ -20,7 +20,7 @@ function planSync({tenantId,enterpriseId,serviceId,stays,existing=[],confirmedDe
       const stayId=identity(tenantId,enterpriseId,s.reservationId,g.customerId);
       if(!incoming.has(guestId))incoming.set(guestId,new Map());
       const rows=incoming.get(guestId);
-      const row={provider:'mews',tenantId,enterpriseId,serviceId,customerId:g.customerId,reservationId:s.reservationId,resourceId:s.resourceId,guestId,stayId,name:g.name,room:s.room,checkIn:s.checkIn,checkOut:s.checkOut,status:'in_house'};
+      const row={provider:'mews',tenantId,enterpriseId,serviceId,customerId:g.customerId,reservationId:s.reservationId,resourceId:s.resourceId,guestId,stayId,name:g.name,surname:g.surname||'',birthDate:g.birthDate||'',room:s.room,checkIn:s.checkIn,checkOut:s.checkOut,status:'in_house'};
       if(rows.has(stayId)&&JSON.stringify(rows.get(stayId))!==JSON.stringify(row)){
         issues.push({code:'CONFLICTING_STAY',stayId});rows.set(stayId,null);
       }else if(!rows.has(stayId))rows.set(stayId,row);
@@ -38,7 +38,7 @@ function planSync({tenantId,enterpriseId,serviceId,stays,existing=[],confirmedDe
     const previous=byStay.get(row.stayId);
     if(!previous){actions.push({type:'CHECK_IN',row});continue;}
     if(previous.status!=='in_house'){issues.push({code:'REOPEN_REVIEW',stayId:row.stayId});continue;}
-    const changed=['name','room','resourceId','checkIn','checkOut'].filter(k=>previous[k]!==row[k]);
+    const changed=['name','surname','birthDate','room','resourceId','checkIn','checkOut'].filter(k=>previous[k]!==row[k]);
     if(changed.length)actions.push({type:'UPDATE_STAY',row,changed});
   }
   const incomingIds=new Set([...incoming.values()].flatMap(m=>[...m.keys()]));
