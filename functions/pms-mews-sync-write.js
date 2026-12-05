@@ -15,7 +15,9 @@ async function applyAction(db,fieldValue,action,scope){
   const configRef=db.collection('pmsConfig').doc(row.tenantId);
   const inventoryRef=db.collection('crmRooms').doc(row.tenantId);
   return db.runTransaction(async tx=>{
-    const [gs,ss,cs,is,ls]=await Promise.all([tx.get(guestRef),tx.get(stayRef),tx.get(configRef),tx.get(inventoryRef),tx.get(db.collection('pmsSyncLocks').doc(row.tenantId))]);
+    const [gs,ss,cs,is,ls,ts]=await Promise.all([tx.get(guestRef),tx.get(stayRef),tx.get(configRef),tx.get(inventoryRef),tx.get(db.collection('pmsSyncLocks').doc(row.tenantId)),tx.get(db.collection('tenants').doc(row.tenantId))]);
+    const tenant=ts.data();
+    if(!tenant||tenant.archived||tenant.suspended)return 'TENANT_DISABLED';
     const lease=ls.data();
     if(!scope.leaseId||lease?.owner!==scope.leaseId||lease.expiresAtMs<=Date.now())return 'LEASE_LOST';
     const g=gs.data(),s=ss.data(),cfg=cs.data();
