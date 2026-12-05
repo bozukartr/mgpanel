@@ -136,7 +136,7 @@ function itemComplaintText(it) {
       .filter(Boolean).join(', ');
     if (modTxt) parts.push('Özelleştirme: ' + modTxt);
   }
-  if (it && it.preferredTime) parts.push('Saat: ' + it.preferredTime);
+  if (it && it.preferredTime) parts.push('Planlanan: ' + [it.preferredDate, it.preferredTime].filter(Boolean).join(' '));
   if (it && it.note) parts.push('Not: ' + String(it.note).slice(0, 200));
   return parts.filter(Boolean).join(' · ').slice(0, 500);
 }
@@ -287,6 +287,7 @@ function buildOrderLogDocs(order, orderId, extra) {
       department: String((it && it.department) || '').trim() || deptByCat(it && it.category),
       topic: '',
       complaint: itemComplaintText(it),
+      ...(it.scheduledAtMs ? { scheduledAtMs: it.scheduledAtMs, preferredDate: it.preferredDate, preferredTime: it.preferredTime, scheduleTimeZone: it.scheduleTimeZone } : {}),
       solution: '',
       staffInitial: 'QR-Misafir',
       tenantId: order.tenantId,
