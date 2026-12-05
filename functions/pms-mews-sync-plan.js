@@ -38,7 +38,13 @@ function planSync({tenantId,enterpriseId,serviceId,stays,existing=[],confirmedDe
     const previous=byStay.get(row.stayId);
     if(!previous){actions.push({type:'CHECK_IN',row});continue;}
     if(previous.status!=='in_house'){issues.push({code:'REOPEN_REVIEW',stayId:row.stayId});continue;}
-    const changed=['name','surname','birthDate','room','resourceId','checkIn','checkOut'].filter(k=>previous[k]!==row[k]);
+    // Missing upstream identity is not an instruction to erase an active stay's identity.
+    // Keep raw incoming fields in the action so the transaction can resolve against
+    // the latest guest document, including concurrent verified staff edits.
+    const changed=['name','surname','birthDate','room','resourceId','checkIn','checkOut'].filter(k=>{
+      if(k==='surname'||k==='birthDate')return Boolean(row[k])&&previous[k]!==row[k];
+      return previous[k]!==row[k];
+    });
     if(changed.length)actions.push({type:'UPDATE_STAY',row,changed});
   }
   const incomingIds=new Set([...incoming.values()].flatMap(m=>[...m.keys()]));
