@@ -904,6 +904,18 @@
                 <label for="pmsMewsRooms">Oda eşleştirmesi (manuel düzenleme)</label>
                 <textarea id="pmsMewsRooms" rows="5" spellcheck="false" placeholder="Mews Resource ID = Hotizy oda numarası"></textarea>
                 <div class="hint">Her satıra bir benzersiz Mews oda kimliği ve Hotizy oda numarası girin. Oda numarasına göre otomatik eşleştirme yapılmaz. Demo verileri yalnızca test otelinde kullanılmalıdır. Otomatik misafir aktarımı henüz etkin değildir.</div>
+                <div style="margin-top:20px;padding-top:14px;border-top:1px solid var(--border);">
+                    <label>Otomatik senkronizasyon</label>
+                    <div id="pmsMewsSyncState" role="status" class="hint">Durum henüz sorgulanmadı.</div>
+                    <div class="field-row" style="flex-wrap:wrap;">
+                        <button type="button" class="btn-ghost" id="pmsMewsSyncRefresh">Durumu yenile</button>
+                        <button type="button" class="btn-ghost" id="pmsMewsSyncPreview">Ön izleme</button>
+                        <button type="button" class="btn-ghost" id="pmsMewsSyncRun" disabled>Şimdi senkronize et</button>
+                        <button type="button" class="btn-ghost" id="pmsMewsSyncStop" disabled>Durdur</button>
+                    </div>
+                    <div id="pmsMewsSyncResult" class="hint" role="status" aria-live="polite" style="white-space:pre-line;"></div>
+                    <div class="hint">Bu işlemler yalnızca kaydedilmiş Mews ayarlarını kullanır. Ön izleme CRM verilerini değiştirmez. Aktif aktarım testler tamamlanana kadar kapalıdır.</div>
+                </div>
             </div>
 
             <div id="pmsGenericFields">
@@ -1047,7 +1059,7 @@
 <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-functions.js" crossorigin="anonymous"></script>
 <script src="js/core/firebase-config.js"></script>
 <script src="js/core/monitor.js"></script>
-<script src="js/modules/superadmin.js?v=20261205mews2"></script>
+<script src="js/modules/superadmin.js?v=20261205mews3"></script>
 <script src="js/utils/modal-guard.js"></script>
 </body>
 </html>
