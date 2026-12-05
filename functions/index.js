@@ -680,7 +680,8 @@ async function pmsRunLookup(cfg, query, tenantId, opts) {
     assertSafeUrl: assertSafeOutboundUrl,
     decrypt: pmsDecrypt,
     tokenCache: pmsTokenCache(tenantId, !opts.test),
-    mewsTenantId: opts.test ? null : tenantId
+    mewsTenantId: opts.test ? null : tenantId,
+    throttleStore: require('./pms-mews-throttle').createThrottleStore(db)
   };
   try {
     return await pmsCore.runLookup(cfg, query, deps, { diagnose: !!opts.test });
@@ -854,7 +855,7 @@ exports.pmsDiscoverMews = onCall({ region: REGION, timeoutSeconds: 120, secrets:
   }
   try {
     const result = await require('./pms-mews-discovery').discover(effective,{
-      fetch: (url, init) => fetch(url, init), assertSafeUrl: assertSafeOutboundUrl, decrypt:pmsDecrypt
+      fetch: (url, init) => fetch(url, init), assertSafeUrl: assertSafeOutboundUrl, decrypt:pmsDecrypt, throttleStore:require('./pms-mews-throttle').createThrottleStore(db)
     });
     const inventory = (await db.collection('crmRooms').doc(tenantId).get()).data()?.rooms;
     return {...result,hotizyRooms:Array.isArray(inventory)?inventory.filter(r=>typeof r==='string' && r.trim()):[]};
@@ -872,7 +873,7 @@ exports.pmsMewsScheduledSync = require('firebase-functions/v2/scheduler').onSche
   if(!MEWS_SYNC_RELEASED)return;
   const snap = await db.collection('pmsConfig').where('syncEnabled','==',true).get();
   const hotels = snap.docs.filter(d=>d.data().provider==='mews'&&d.data().enabled===true);
-  const deps = {fetch:(url,init)=>fetch(url,init),assertSafeUrl:assertSafeOutboundUrl,decrypt:pmsDecrypt};
+  const deps = {fetch:(url,init)=>fetch(url,init),assertSafeUrl:assertSafeOutboundUrl,decrypt:pmsDecrypt,throttleStore:require('./pms-mews-throttle').createThrottleStore(db)};
   const {runTenant}=require('./pms-mews-sync-runner');
   // Bound parallel requests to avoid simultaneous bursts against Mews.
   const started=Date.now();
@@ -910,7 +911,7 @@ exports.pmsMewsSyncControl=onCall({region:REGION,timeoutSeconds:180,secrets:[PMS
   if(!MEWS_SYNC_RELEASED&&mode!=='preview')throw new HttpsError('failed-precondition','Aktif senkronizasyon henüz kullanıma açılmadı.');
   if(!(await withinRateLimit('mews_sync_'+request.auth.uid,10)))throw new HttpsError('resource-exhausted','İşlem sınırı aşıldı.');
   if(cfg.enabled!==true)throw new HttpsError('failed-precondition','Mews bağlantısı etkin değil.');
-  const deps={fetch:(url,init)=>fetch(url,init),assertSafeUrl:assertSafeOutboundUrl,decrypt:pmsDecrypt};
+  const deps={fetch:(url,init)=>fetch(url,init),assertSafeUrl:assertSafeOutboundUrl,decrypt:pmsDecrypt,throttleStore:require('./pms-mews-throttle').createThrottleStore(db)};
   if(mode==='run')return require('./pms-mews-sync-runner').runTenant(db,admin.firestore.FieldValue,tenantId,deps);
   if(mode==='enable')throw new HttpsError('failed-precondition','Etkinleştirme doğrulaması henüz tamamlanmadı.');
   try{
