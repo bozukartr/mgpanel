@@ -2163,6 +2163,8 @@
             } catch (e) {}
         }
         resetStay();
+        // A revoked session must leave the cart flow (which hides navigation).
+        showTab('home');
         openGate();
     }
 
