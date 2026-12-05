@@ -122,3 +122,18 @@ test('shared Mews cooldown cannot be read or changed by any client',async()=>{
     await assertFails(setDoc(doc(db,'pmsMewsThrottle','b'.repeat(64)),{untilMs:0}));
   }
 });
+
+test('Mews identity audit records cannot be read, created, changed or deleted by clients',async()=>{
+  await env.withSecurityRulesDisabled(async ctx=>{
+    await setDoc(doc(ctx.firestore(),'pmsIdentityAudit','entry-1'),{tenantId:'hotel-a',actorUid:'hotel-a-admin',fields:['birthDate']});
+  });
+  const clients=['super-1','hotel-a-admin','hotel-a-staff'].map(uid=>staffCtx(env,uid).firestore());
+  clients.push(anonCtx(env,'guest-audit').firestore(),env.unauthenticatedContext().firestore());
+  for(const db of clients){
+    const entry=doc(db,'pmsIdentityAudit','entry-1');
+    await assertFails(getDoc(entry));
+    await assertFails(updateDoc(entry,{actorUid:'forged'}));
+    await assertFails(deleteDoc(entry));
+    await assertFails(setDoc(doc(db,'pmsIdentityAudit','forged'),{tenantId:'hotel-a'}));
+  }
+});
