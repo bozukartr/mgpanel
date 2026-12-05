@@ -1,7 +1,8 @@
 'use strict';
 const {createMewsClient}=require('./pms-mews');
 const {loadStays}=require('./pms-mews-lookup');
-const {planSync}=require('./pms-mews-sync-plan');
+const {planSync,identity}=require('./pms-mews-sync-plan');
+const {normalizeBirthDate}=require('./pms-mews-mapping');
 
 async function confirmedDepartures(cfg,deps,existing){
   const ids=[...new Set(existing.filter(s=>s.provider==='mews'&&s.enterpriseId===cfg.enterpriseId&&s.serviceId===cfg.serviceId&&s.status==='in_house').map(s=>s.reservationId).filter(Boolean))];
@@ -22,6 +23,31 @@ async function confirmedDepartures(cfg,deps,existing){
   return [...result].filter(([id,state])=>state==='Processed'&&!conflicts.has(id))
     .map(([reservationId,state])=>({reservationId,state,enterpriseId:cfg.enterpriseId,serviceId:cfg.serviceId}));
 }
+// A missing upstream field remains actionable unless the exact active CRM stay
+// already supplies a valid value. Never suppress unrelated or ambiguous issues.
+function effectiveIssues(snapshot,existing,scope,plan){
+  const active=new Map(existing.filter(s=>s.status==='in_house').map(s=>[s.stayId,s]));
+  const blockedGuests=new Set(plan.issues.filter(i=>i.guestId).map(i=>i.guestId));
+  const blockedStays=new Set(plan.issues.filter(i=>i.stayId).map(i=>i.stayId));
+  const incoming=new Map();
+  for(const s of snapshot.stays)for(const g of s.guests){
+    const key=JSON.stringify([s.reservationId,g.customerId]);
+    if(incoming.has(key))incoming.set(key,null);
+    else incoming.set(key,g);
+  }
+  return snapshot.issues.filter(i=>{
+    if(i.code!=='QR_IDENTITY_MISSING'||!i.reservationId||!i.customerId)return true;
+    const guestId=identity(scope.tenantId,scope.enterpriseId,i.customerId);
+    const stayId=identity(scope.tenantId,scope.enterpriseId,i.reservationId,i.customerId);
+    if(blockedGuests.has(guestId)||blockedStays.has(stayId))return true;
+    const old=active.get(stayId),row=incoming.get(JSON.stringify([i.reservationId,i.customerId]));
+    if(!old||!row||old.guestId!==guestId||old.customerId!==i.customerId||old.reservationId!==i.reservationId||
+      old.tenantId!==scope.tenantId||old.enterpriseId!==scope.enterpriseId||old.serviceId!==scope.serviceId||old.provider!=='mews')return true;
+    const surname=row.surname||old.surname;
+    const birthDate=row.birthDate||old.birthDate;
+    return !(typeof surname==='string'&&surname.trim()&&normalizeBirthDate(birthDate));
+  });
+}
 async function previewSync(db,tenantId,cfg,deps){
   if(!tenantId||cfg.provider!=='mews'||cfg.enabled!==true)throw new Error('Mews integration disabled');
   const inventory=(await db.collection('crmRooms').doc(tenantId).get()).data()?.rooms;
@@ -41,7 +67,7 @@ async function previewSync(db,tenantId,cfg,deps){
   }
   for(const stay of existing){
     const g=identities.get(stay.guestId);
-    if(g&&g.activeStayId===stay.stayId){
+    if(g&&g.status==='in_house'&&g.activeStayId===stay.stayId&&g.customerId===stay.customerId&&g.reservationId===stay.reservationId){
       stay.surname=g.surname||'';
       stay.birthDate=g.birthDate||'';
     }
@@ -50,6 +76,6 @@ async function previewSync(db,tenantId,cfg,deps){
   const snapshot=await loadStays(cfg,deps);
   const departures=await confirmedDepartures(cfg,deps,existing);
   const plan=planSync({tenantId,enterpriseId:cfg.enterpriseId,serviceId:cfg.serviceId,stays:snapshot.stays,existing,confirmedDepartures:departures});
-  return {...plan,issues:[...snapshot.issues,...plan.issues]};
+  return {...plan,issues:[...effectiveIssues(snapshot,existing,{tenantId,enterpriseId:cfg.enterpriseId,serviceId:cfg.serviceId},plan),...plan.issues]};
 }
-module.exports={confirmedDepartures,previewSync};
+module.exports={confirmedDepartures,previewSync,effectiveIssues};
