@@ -290,3 +290,236 @@ html.theme-dark .crm-list-empty .ui-ic {
 html.theme-dark .empty-icon[data-ic] {
     color: #838fa9;
 }
+html.theme-dark #guestForm {
+    color: var(--mdl-ink);
+}
+html.theme-dark #agClose {
+    background: transparent;
+    color: var(--mdl-ink-soft);
+}
+html.theme-dark #agClose:hover {
+    background: var(--mdl-field-bg);
+}
+html.theme-dark #guestForm section + section,
+html.theme-dark #agMore {
+    border-top: 1px solid var(--mdl-line);
+}
+html.theme-dark #guestForm label {
+    color: var(--mdl-ink-soft);
+}
+html.theme-dark #agBirthYear:disabled {
+    color: var(--mdl-ink-soft);
+}
+html.theme-dark #agVip {
+    accent-color: var(--primary);
+}
+html.theme-dark #guestForm .stay-shortcuts button {
+    border: 1px solid var(--mdl-line);
+    background: var(--mdl-surface);
+    color: var(--mdl-ink-soft);
+}
+html.theme-dark #guestForm .stay-shortcuts button:hover {
+    border-color: var(--primary);
+}
+html.theme-dark #guestForm .stay-shortcuts button[aria-pressed=true] {
+    color: #ffffff;
+    background: #4f46e5;
+    border-color: #4f46e5;
+}
+html.theme-dark #guestForm .guest-footer {
+    border-top: 1px solid var(--mdl-line);
+}
+html.theme-dark #agError {
+    color: #ea8d86;
+}
+html.theme-dark #agSave {
+    background: #4f46e5;
+}
+html.theme-dark .guest-contact b {
+    color: var(--text-muted);
+}
+html.theme-dark.theme-dark #agError {
+    color: #fca5a5;
+}
+html.theme-dark .room-workspace {
+    color: var(--text-main);
+    --room-accent: #5046d9;
+    --room-soft: #1d1b3c;
+    --room-green: #116955;
+    --room-mint: #1b3c2f;
+    --room-amber: #955008;
+    --room-honey: #3c301b;
+}
+html.theme-dark.theme-dark .room-workspace {
+    --room-accent: #29246b;
+    --room-soft: #c6cbd6;
+    --room-green: #85e2bb;
+    --room-mint: #3e4a67;
+    --room-amber: #6b4e24;
+    --room-honey: #414e6d;
+}
+html.theme-dark .room-workspace :focus-visible,
+html.theme-dark #roomSetup :focus-visible {
+    outline: 3px solid var(--primary);
+}
+html.theme-dark .board-heading p {
+    color: var(--text-muted);
+}
+html.theme-dark .room-button,
+html.theme-dark .room-back {
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-main);
+}
+html.theme-dark .room-button.primary {
+    background: #5146dc;
+    border-color: #5146dc;
+    color: #ffffff;
+}
+html.theme-dark .room-button:hover,
+html.theme-dark .room-back:hover {
+    border-color: var(--primary);
+}
+html.theme-dark .room-button.primary:hover {
+    background: #4338ca;
+}
+html.theme-dark .board-tabs {
+    border-bottom: 1px solid var(--border);
+}
+html.theme-dark .room-page .board-tabs .filter-btn {
+    border-bottom: 3px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    box-shadow: none;
+}
+html.theme-dark .room-workspace .room-page .board-tabs .filter-btn.active {
+    background: transparent;
+    color: var(--room-accent);
+    border-bottom-color: currentColor;
+}
+html.theme-dark .board-tabs button span {
+    background: var(--surface);
+}
+html.theme-dark .room-stat,
+html.theme-dark .room-card,
+html.theme-dark .archive-list .person-row,
+html.theme-dark #occupants {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text-main);
+    box-shadow: 0 2px 5px rgba(30, 42, 65, 0.077);
+}
+html.theme-dark .room-stat > span:first-child {
+    color: var(--room-accent);
+    background: var(--room-soft);
+}
+html.theme-dark .room-stat:nth-child(2) > span:first-child {
+    color: var(--room-green);
+    background: var(--room-mint);
+}
+html.theme-dark .room-stat:nth-child(3) > span:first-child {
+    color: var(--text-muted);
+    background: var(--bg);
+}
+html.theme-dark .room-stat:nth-child(4) > span:first-child {
+    color: var(--room-amber);
+    background: var(--room-honey);
+}
+html.theme-dark .room-stat > span:last-child {
+    color: var(--text-muted);
+}
+html.theme-dark .room-stat strong {
+    color: var(--text-main);
+}
+html.theme-dark .board-search,
+html.theme-dark #roomFilter {
+    background: var(--surface);
+    color: var(--text-main);
+    border: 1px solid var(--border);
+}
+html.theme-dark .board-search {
+    color: var(--text-muted);
+}
+html.theme-dark .board-search:focus-within {
+    border-color: var(--primary);
+}
+html.theme-dark .room-page #guestSearch {
+    background: transparent;
+    border: none;
+    outline: none;
+    box-shadow: none;
+    color: var(--text-main);
+}
+html.theme-dark .room-card:hover,
+html.theme-dark .room-stat:hover,
+html.theme-dark .archive-list .person-row:hover {
+    border-color: var(--primary);
+    box-shadow: var(--shadow);
+}
+html.theme-dark .room-state::before {
+    background: currentColor;
+}
+html.theme-dark .room-state.occupied {
+    color: var(--room-green);
+    background: var(--room-mint);
+}
+html.theme-dark .room-state.due,
+html.theme-dark .room-vip {
+    color: var(--room-amber);
+    background: var(--room-honey);
+}
+html.theme-dark .room-state.vacant {
+    color: var(--text-muted);
+    background: var(--bg);
+}
+html.theme-dark .person-avatar {
+    color: var(--room-accent);
+    background: var(--room-soft);
+}
+html.theme-dark .room-foot {
+    border-top: 1px solid var(--border);
+    color: var(--text-muted);
+}
+html.theme-dark .room-empty {
+    color: var(--text-muted);
+    border: 1px dashed var(--border);
+}
+html.theme-dark .roster-heading span {
+    color: var(--text-muted);
+}
+html.theme-dark .person-row {
+    background: transparent;
+    color: var(--text-main);
+}
+html.theme-dark .person-row:hover,
+html.theme-dark .person-row[aria-pressed=true] {
+    background: var(--room-soft);
+}
+html.theme-dark .person-copy small {
+    color: var(--text-muted);
+}
+html.theme-dark .person-copy .room-warning {
+    color: var(--room-amber);
+}
+html.theme-dark #roomPage .guest-notes-area {
+    background: var(--surface);
+    border-color: var(--border);
+    box-shadow: none;
+}
+html.theme-dark #roomSetup {
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-main);
+}
+html.theme-dark #roomSetup::backdrop {
+    background: rgba(57, 68, 94, 0.45);
+}
+html.theme-dark #roomSetup p,
+html.theme-dark #roomPreview {
+    color: var(--text-muted);
+}
+html.theme-dark #roomNumbers {
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text-main);
+}
