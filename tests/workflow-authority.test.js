@@ -47,9 +47,15 @@ test('two workers racing for one record: exactly one wins',async()=>{
     const snap=await tx.get(r);if(snap.data().status!=='Following')return false;
     tx.update(r,take(uid));return true;
   });};
-  const results=await Promise.all([attempt('hk1'),attempt('hk2')]);
-  assert.equal(results.filter(Boolean).length,1);
+  const users=['hk1','hk2'];
+  const results=await Promise.allSettled(users.map(attempt));
+  const winners=results.map((r,i)=>r.status==='fulfilled' && r.value===true ? users[i] : null).filter(Boolean);
+  assert.equal(winners.length,1);
+  for(const r of results) {
+    if(r.status==='rejected') assert.equal(r.reason.code,'permission-denied');
+    else assert.ok(typeof r.value==='boolean');
+  }
   const data=(await getDoc(ref('hk1','race'))).data();
   assert.equal(data.status,'InProgress');
-  assert.ok(['hk1','hk2'].includes(data.acknowledgedBy));
+  assert.equal(data.acknowledgedBy,winners[0]);
 });
