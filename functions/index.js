@@ -3158,10 +3158,9 @@ exports.staffAdvanceGuestOrderItem = onCall({ region: REGION }, async request =>
       throw new HttpsError('failed-precondition', 'Bağlı kayıt durumu uyuşmuyor.');
     const next = {pending:'confirmed', confirmed:'in_progress', in_progress:'completed'}[current];
     const changed = items.map(x => x.id === itemId ? {...x, status:next} : x);
-    const status = changed.every(x => x.status === 'cancelled') ? 'cancelled' :
-      changed.every(x => ['completed','cancelled'].includes(x.status)) ? 'completed' :
-      changed.some(x => ['in_progress','completed'].includes(x.status)) ? 'in_progress' :
-      changed.some(x => x.status === 'confirmed') ? 'confirmed' : 'pending';
+    const flow = ['pending','confirmed','in_progress','completed'];
+    const live = changed.filter(x => x.status !== 'cancelled');
+    const status = live.length ? flow[Math.min(...live.map(x => Math.max(0, flow.indexOf(x.status))))] : 'cancelled';
     const update = next === 'confirmed' ? {status:'Following'} :
       next === 'in_progress' ? {status:'InProgress', acknowledgedBy:staff.username,
         acknowledgedDept:staff.department || '', acknowledgedAt:FieldValue.serverTimestamp()} :
