@@ -831,6 +831,7 @@
         const t = tenants.find(x => x.id === id); if (!t) return;
         currentPmsTenant = id;
         const generation = ++pmsModalGeneration;
+        resetMewsDiscovery();
         testedMewsFingerprint = null;
         clearMewsSecrets();
         $('pmsMewsEnv').value = 'demo';
@@ -1085,7 +1086,120 @@
             err.textContent = 'Hata: ' + e.message;
         } finally { btn.disabled = false; btn.textContent = 'Kaydet'; }
     }
-    $('pmsProvider').addEventListener('change', () => applyPmsPreset($('pmsProvider').value));
+    let mewsDiscovered = null;
+    let mewsDiscoverySequence = 0;
+    function resetMewsDiscovery() {
+        ++mewsDiscoverySequence;
+        mewsDiscovered = null;
+        $('pmsMewsRoomPanel').style.display = 'none';
+        $('pmsMewsRoomList').replaceChildren();
+        $('pmsMewsServiceSelect').replaceChildren(new Option('Önce oteli keşfedin',''));
+        $('pmsMewsDiscoveryStatus').textContent = '';
+        testedMewsFingerprint = null;
+    }
+    function discoveryConfig(withRooms) {
+        return {baseUrl: $('pmsMewsEnv').value === 'production' ? 'https://api.mews.com/api/connector/v1' : 'https://api.mews-demo.com/api/connector/v1',
+            clientToken:$('pmsMewsClient').value.trim(),accessToken:$('pmsMewsAccess').value.trim(),
+            enterpriseId:$('pmsMewsEnterprise').value.trim().toLowerCase(),
+            serviceId:withRooms?$('pmsMewsService').value.trim().toLowerCase():''};
+    }
+    function renderMewsRooms() {
+        if (!mewsDiscovered) return;
+        const list = $('pmsMewsRoomList');
+        list.replaceChildren();
+        const mapping = readPmsConfig().roomMap;
+        const inventory = [...new Set(mewsDiscovered.hotizyRooms || [])];
+        const used = new Set(Object.values(mapping));
+        for (const r of mewsDiscovered.rooms || []) {
+            const row = document.createElement('div'); row.className = 'field-row';
+            row.style.alignItems = 'center';
+            const label = document.createElement('div');
+            const title = document.createElement('b'); title.textContent = r.name || r.id;
+            const sub = document.createElement('div'); sub.className='hint'; sub.textContent = r.id;
+            label.append(title,sub);
+            const select = document.createElement('select'); select.className = 'm-select';
+            select.setAttribute('aria-label','Hotizy odası: '+(r.name||r.id));
+            select.add(new Option('Eşleştirilmedi',''));
+            const current = mapping[r.id] || '';
+            for (const room of inventory) {
+                const option = new Option(room,room);
+                option.disabled = used.has(room) && room !== current;
+                select.add(option);
+            }
+            if (current && !inventory.includes(current)) select.add(new Option('Envanterde yok: '+current,current));
+            select.value = current;
+            select.addEventListener('change',()=>{
+                const next = readPmsConfig().roomMap;
+                if(select.value) next[r.id] = select.value; else delete next[r.id];
+                writeMewsMapping(next);
+            });
+            row.append(label,select); list.append(row);
+        }
+        const valid = (mewsDiscovered.rooms||[]).filter(r=>inventory.includes(mapping[r.id])).length;
+        const orphan = Object.keys(mapping).filter(id=>!(mewsDiscovered.rooms||[]).some(r=>r.id===id)).length;
+        $('pmsMewsRoomCount').textContent = valid+' / '+(mewsDiscovered.rooms||[]).length+' eşleştirildi'+(orphan?' · '+orphan+' keşif dışında kayıt (manuel listeden kontrol edin)':'')+(!inventory.length?' · Önce CRM oda envanterini tanımlayın.':'');
+        $('pmsMewsRoomPanel').style.display='block';
+    }
+    function writeMewsMapping(mapping) {
+        pmsSetField('pmsMewsRooms',Object.entries(mapping).map(([id,room])=>id+' = '+room).join('\n'));
+        testedMewsFingerprint=null;
+        renderMewsRooms();
+    }
+    async function discoverMews(withRooms) {
+        const status = $('pmsMewsDiscoveryStatus');
+        const cfg = discoveryConfig(withRooms);
+        if(withRooms && !cfg.serviceId) {status.textContent='Önce hizmet seçin.';return;}
+        const generation=pmsModalGeneration, sequence=++mewsDiscoverySequence, tenant=currentPmsTenant;
+        mewsDiscovered=null; $('pmsMewsRoomPanel').style.display='none';
+        status.textContent='Mews sorgulanıyor…';
+        try {
+            const call=firebase.app().functions('us-central1').httpsCallable('pmsDiscoverMews',{timeout:125000});
+            const {data}=await call({tenantId:tenant,config:cfg});
+            if(generation!==pmsModalGeneration||sequence!==mewsDiscoverySequence||$('pmsProvider').value!=='mews'||!$('pmsModal').classList.contains('show')) return;
+            pmsSetField('pmsMewsEnterprise',data.enterprise.id);
+            pmsSetField('pmsMewsTimezone',data.enterprise.timeZone);
+            const select=$('pmsMewsServiceSelect');
+            select.replaceChildren(new Option('Hizmet seçin',''));
+            for(const service of data.services||[]) select.add(new Option(service.name+' ('+service.id+')',service.id));
+            const serviceId=$('pmsMewsService').value;
+            select.value=serviceId;
+            testedMewsFingerprint=null;
+            status.textContent=data.enterprise.name+' · '+(data.services||[]).length+' hizmet'+(withRooms?' · '+(data.rooms||[]).length+' oda':'');
+            if(withRooms){mewsDiscovered=data;renderMewsRooms();}
+        } catch(e) {
+            if(generation===pmsModalGeneration&&sequence===mewsDiscoverySequence)status.textContent='Keşif başarısız: '+(e.message||'hata');
+        }
+    }
+    $('pmsMewsDiscover').addEventListener('click',()=>discoverMews(false));
+    $('pmsMewsLoadRooms').addEventListener('click',()=>discoverMews(true));
+    $('pmsMewsServiceSelect').addEventListener('change',()=>{
+        pmsSetField('pmsMewsService',$('pmsMewsServiceSelect').value);
+        ++mewsDiscoverySequence;mewsDiscovered=null;
+        $('pmsMewsRoomPanel').style.display='none'; testedMewsFingerprint=null;
+    });
+    for(const id of ['pmsMewsEnv','pmsMewsClient','pmsMewsAccess','pmsMewsEnterprise','pmsMewsService']) {
+        $(id).addEventListener('input',resetMewsDiscovery);
+    }
+    $('pmsMewsRooms').addEventListener('change',()=>{
+        testedMewsFingerprint=null;
+        try{renderMewsRooms();}catch(e){$('pmsMewsDiscoveryStatus').textContent=e.message;}
+    });
+    $('pmsMewsSuggest').addEventListener('click',()=>{
+        if(!mewsDiscovered)return;
+        try {
+            const mapping=readPmsConfig().roomMap, inventory=mewsDiscovered.hotizyRooms||[], rooms=mewsDiscovered.rooms||[];
+            const norm=v=>String(v||'').trim().toUpperCase();
+            const used=new Set(Object.values(mapping));
+            for(const r of rooms){
+                if(mapping[r.id]||!norm(r.name)||rooms.filter(x=>norm(x.name)===norm(r.name)).length!==1)continue;
+                const candidates=inventory.filter(x=>norm(x)===norm(r.name));
+                if(candidates.length===1&&!used.has(candidates[0])){mapping[r.id]=candidates[0];used.add(candidates[0]);}
+            }
+            writeMewsMapping(mapping);
+        }catch(e){$('pmsMewsDiscoveryStatus').textContent=e.message;}
+    });
+    $('pmsMewsClear').addEventListener('click',()=>{if(confirm('Tüm oda eşleştirme seçimleri temizlensin mi?'))writeMewsMapping({});});
+    $('pmsProvider').addEventListener('change', () => {resetMewsDiscovery();applyPmsPreset($('pmsProvider').value);});
     $('pmsTestBtn').addEventListener('click', testPms);
     $('pmsSave').addEventListener('click', savePms);
 
