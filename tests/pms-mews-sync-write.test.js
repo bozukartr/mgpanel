@@ -142,3 +142,24 @@ test('disabled tenant records DISABLED rather than OK',async()=>{
  assert.equal(result.status,'DISABLED');
  assert.equal((await db.collection('pmsSyncStatus').doc('hotel-a').get()).data().status,'DISABLED');
 });
+
+test('same stay update preserves identity omitted by PMS',async()=>{
+ const r=row();await apply('CHECK_IN',r);
+ await guest(r).update({surname:'Verified',birthDate:'1993-03-03'});
+ assert.equal(await apply('UPDATE_STAY',{...r,surname:'',birthDate:'',checkOut:'2026-12-15'}),'UPDATED');
+ const g=(await guest(r).get()).data();
+ assert.equal(g.surname,'Verified');assert.equal(g.birthDate,'1993-03-03');
+});
+test('nonempty PMS identity supersedes existing identity',async()=>{
+ const r=row();await apply('CHECK_IN',r);
+ assert.equal(await apply('UPDATE_STAY',{...r,surname:'Corrected',birthDate:'1992-02-02'}),'UPDATED');
+ const g=(await guest(r).get()).data();
+ assert.equal(g.surname,'Corrected');assert.equal(g.birthDate,'1992-02-02');
+});
+test('new stay does not inherit missing identity from previous stay',async()=>{
+ const r=row();await apply('CHECK_IN',r);await apply('CHECK_OUT',r);
+ const next={...row('c1','res2'),surname:'',birthDate:''};
+ assert.equal(await apply('CHECK_IN',next),'CHECKED_IN');
+ const g=(await guest(next).get()).data();
+ assert.equal(g.surname,'');assert.equal(g.birthDate,'');assert.equal(g.activeStayId,next.stayId);
+});
