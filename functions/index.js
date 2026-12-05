@@ -1597,6 +1597,7 @@ exports.verifyGuestIdentity = onCall({ region: REGION }, async (request) => {
       if (expires <= Date.now()) return null;
       tx.set(db.collection('verifiedGuestSessions').doc(request.auth.uid), {
         tenantId: tenant, guestId: guest.id, stayId, room, checkout, verifiedBy: 'birthDate',
+        qrIdentityRevision: current.qrIdentityRevision || '',
         expiresAt: admin.firestore.Timestamp.fromMillis(expires),
         verifiedAt: admin.firestore.FieldValue.serverTimestamp()
       });
@@ -1619,6 +1620,7 @@ function inHouse(guest) {
 function matchesCurrentStay(guest, session) {
   return guest && inHouse(guest) && String(guest.tenantId).trim().toLowerCase() === session.tenantId &&
     guest.activeStayId === session.stayId && (guest.checkOut || '') === session.checkout &&
+    (guest.qrIdentityRevision || '') === (session.qrIdentityRevision || '') &&
     String(guest.room || '').trim() === session.room;
 }
 
