@@ -1503,6 +1503,7 @@ function normalizedGuestName(value) {
 function matchesSurname(guest, surname) {
   const recorded = normalizedGuestName(guest.surname);
   if (recorded) return recorded === surname;
+  if (guest.provider === 'mews') return false;
   const name = normalizedGuestName(guest.name);
   return name === surname || name.endsWith(' ' + surname);
 }
@@ -1578,6 +1579,7 @@ exports.verifyGuestIdentity = onCall({ region: REGION }, async (request) => {
       const end = /^\d{4}-\d{2}-\d{2}$/.test(checkout)
         ? Date.parse(checkout + 'T00:00:00+03:00') + 86400000 : Infinity;
       const expires = Math.min(Date.now() + 12 * 3600000, end);
+      if (expires <= Date.now()) return null;
       tx.set(db.collection('verifiedGuestSessions').doc(request.auth.uid), {
         tenantId: tenant, guestId: guest.id, stayId, room, checkout, verifiedBy: 'birthDate',
         expiresAt: admin.firestore.Timestamp.fromMillis(expires),
