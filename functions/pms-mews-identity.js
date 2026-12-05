@@ -1,4 +1,5 @@
 'use strict';
+const {randomUUID}=require('node:crypto');
 const {identity}=require('./pms-mews-sync-plan');
 function fail(code){const e=new Error(code);e.code=code;throw e;}
 async function completeIdentity(db,fv,uid,input){
@@ -29,7 +30,7 @@ async function completeIdentity(db,fv,uid,input){
   }
   const fields=Object.keys(patch);
   if(!fields.length)return {ok:true,changed:[]};
-  tx.update(ref,{...patch,lastUpdated:new Date().toISOString()});
+  tx.update(ref,{...patch,qrIdentityRevision:randomUUID(),lastUpdated:new Date().toISOString()});
   tx.create(audit,{tenantId:g.tenantId,guestId,stayId,actorUid:uid,fields,createdAt:fv.serverTimestamp(),action:'COMPLETE_MISSING_IDENTITY'});
   return {ok:true,changed:fields};
  });
