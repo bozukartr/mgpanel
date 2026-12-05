@@ -72,3 +72,21 @@ test('cross-tenant action is rejected before database writes',async()=>{
  await assert.rejects(apply('CHECK_IN',{...row(),tenantId:'hotel-b'}),/scope/);
  assert.equal((await db.collection('guestDirectory').get()).size,0);
 });
+
+test('suspension during synchronization prevents subsequent writes',async()=>{
+ const a=row(),b=row('c2','res2');
+ assert.equal(await apply('CHECK_IN',a),'CHECKED_IN');
+ await db.collection('tenants').doc('hotel-a').update({suspended:true});
+ assert.equal(await apply('CHECK_IN',b),'TENANT_DISABLED');
+ assert.equal(await apply('CHECK_OUT',a),'TENANT_DISABLED');
+ assert.equal((await guest(b).get()).exists,false);
+ assert.equal((await stay(a).get()).data().status,'in_house');
+});
+test('archived or deleted tenant cannot receive managed records',async()=>{
+ const r=row(),ref=db.collection('tenants').doc('hotel-a');
+ await ref.update({archived:true});
+ assert.equal(await apply('CHECK_IN',r),'TENANT_DISABLED');
+ await ref.delete();
+ assert.equal(await apply('CHECK_IN',r),'TENANT_DISABLED');
+ assert.equal((await guest(r).get()).exists,false);
+});
