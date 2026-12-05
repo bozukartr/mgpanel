@@ -27,70 +27,29 @@ const end = src.indexOf('\n', src.indexOf(endMarker)) + 1;
 assert.ok(start > -1 && end > start, 'guest-order.js doğrulama bloğu bulunamadı');
 const block = src.slice(start, end);
 
-const KEY = 'go2_verify_otel_101';
-function mk({ uid, room = '101', store = {} }) {
-    const localStorage = {
-        getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
-        setItem: (k, v) => { store[k] = String(v); },
-        removeItem: (k) => { delete store[k]; }
-    };
-    const api = new Function('DEMO', 'auth', 'sessionUid', 'ROOM', 'VERIFY_KEY', 'localStorage', `
-        ${block}
-        return { isVerified: isVerified, setVerified: setVerified, clearVerified: clearVerified, currentUid: currentUid };
-    `)(false, { currentUser: uid ? { uid } : null }, '', room, KEY, localStorage);
-    return { api, store };
+const KEY='go2_verify_otel_101';
+function mk({uid='uid-A',room='101',store={},ready=true,stay={u:'uid-A',e:Date.now()+60000},demo=false}={}){
+ const localStorage={getItem:k=>store[k]??null,setItem:(k,v)=>{store[k]=String(v);},removeItem:k=>delete store[k]};
+ const api=new Function('DEMO','auth','sessionUid','ROOM','VERIFY_KEY','localStorage','stayReady','activeStay',block+
+ '\nreturn {isVerified,setVerified,clearVerified,currentUid};')(demo,{currentUser:uid?{uid}:null},'',room,KEY,localStorage,ready,stay);
+ return {api,store};
 }
-
-test('doğrulama, oturumu açan UID ile birlikte saklanır', () => {
-    const { api, store } = mk({ uid: 'uid-A' });
-    api.setVerified();
-    assert.equal(JSON.parse(store[KEY]).u, 'uid-A');
-    assert.ok(api.isVerified());
+test('server-verified stay belongs to current UID',()=>assert.ok(mk().api.isVerified()));
+test('different UID cannot reuse verified stay',()=>assert.ok(!mk({uid:'uid-B'}).api.isVerified()));
+test('expired stay is rejected',()=>assert.ok(!mk({stay:{u:'uid-A',e:Date.now()-1}}).api.isVerified()));
+test('unready or missing server stay is rejected',()=>{
+ assert.ok(!mk({ready:false}).api.isVerified());
+ assert.ok(!mk({stay:null}).api.isVerified());
 });
-
-test('anonim UID DEĞİŞTİĞİNDE doğrulama geçersiz sayılır', () => {
-    // Asıl hata buydu: eski davranışta bu durumda hâlâ "doğrulandı" dönüyor,
-    // sipariş geçersiz sessionUid ile yazılıp reddediliyordu.
-    const store = {};
-    mk({ uid: 'uid-A', store }).api.setVerified();
-    const after = mk({ uid: 'uid-B', store });   // aynı cihaz, yeni anonim oturum
-    assert.ok(!after.api.isVerified(), 'UID değiştiğinde kapı yeniden açılmalı');
+test('legacy local storage cannot authorize live request',()=>{
+ const store={[KEY]:String(Date.now()+3600000)};
+ assert.ok(!mk({store,ready:false}).api.isVerified());
 });
-
-test('süresi dolmuş doğrulama geçersizdir', () => {
-    const store = { [KEY]: JSON.stringify({ u: 'uid-A', e: Date.now() - 1000 }) };
-    assert.ok(!mk({ uid: 'uid-A', store }).api.isVerified());
+test('clearVerified removes local flag',()=>{
+ const {api,store}=mk({demo:true});api.setVerified();api.clearVerified();assert.equal(store[KEY],undefined);
 });
-
-test('oda atanmamışsa doğrulama sayılmaz', () => {
-    const store = {};
-    mk({ uid: 'uid-A', store }).api.setVerified();
-    assert.ok(!mk({ uid: 'uid-A', room: '', store }).api.isVerified());
-});
-
-test('ESKİ biçim (düz zaman damgası) geriye dönük çalışır', () => {
-    // Dağıtım anında hâlâ doğrulanmış olan misafirler gereksiz yere tekrar
-    // sorgulanmaz; UID gerçekten döndüyse yazım reddedilir ve istemcideki
-    // permission-denied kurtarma yolu kapıyı açar.
-    const store = { [KEY]: String(Date.now() + 3600000) };
-    assert.ok(mk({ uid: 'uid-A', store }).api.isVerified());
-    const expired = { [KEY]: String(Date.now() - 1) };
-    assert.ok(!mk({ uid: 'uid-A', store: expired }).api.isVerified());
-});
-
-test('clearVerified bayrağı tamamen siler', () => {
-    const store = {};
-    const { api } = mk({ uid: 'uid-A', store });
-    api.setVerified();
-    api.clearVerified();
-    assert.equal(store[KEY], undefined);
-    assert.ok(!api.isVerified());
-});
-
-test('UID henüz bilinmiyorken doğrulama engellenmez', () => {
-    // Anonim giriş tamamlanmadan isVerified() çağrılabilir; burada kapıyı
-    // açmak gereksiz sürtünme yaratırdı — submitOrder zaten sessionUid
-    // olmadan hiç çalışmaz.
-    const store = { [KEY]: JSON.stringify({ u: 'uid-A', e: Date.now() + 3600000 }) };
-    assert.ok(mk({ uid: null, store }).api.isVerified());
+test('unknown live UID cannot authorize stay',()=>assert.ok(!mk({uid:null}).api.isVerified()));
+test('demo local verification remains isolated',()=>{
+ const {api,store}=mk({demo:true});api.setVerified();assert.equal(JSON.parse(store[KEY]).u,'');assert.ok(api.isVerified());
+ assert.ok(!mk({demo:true,room:'',store}).api.isVerified());
 });
