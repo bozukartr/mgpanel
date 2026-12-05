@@ -106,3 +106,19 @@ test('managed guest identity and lifecycle cannot be forged or modified',async()
   await assertSucceeds(updateDoc(manual,{room:'102'}));
   await assertSucceeds(deleteDoc(manual));
 });
+
+test('shared Mews cooldown cannot be read or changed by any client',async()=>{
+  const key='a'.repeat(64);
+  await env.withSecurityRulesDisabled(async ctx=>{
+    await setDoc(doc(ctx.firestore(),'pmsMewsThrottle',key),{untilMs:Date.now()+60000});
+  });
+  const clients=['super-1','hotel-a-admin','hotel-a-staff'].map(uid=>staffCtx(env,uid).firestore());
+  clients.push(anonCtx(env,'guest-throttle').firestore(),env.unauthenticatedContext().firestore());
+  for(const db of clients){
+    const existing=doc(db,'pmsMewsThrottle',key);
+    await assertFails(getDoc(existing));
+    await assertFails(updateDoc(existing,{untilMs:0}));
+    await assertFails(deleteDoc(existing));
+    await assertFails(setDoc(doc(db,'pmsMewsThrottle','b'.repeat(64)),{untilMs:0}));
+  }
+});
