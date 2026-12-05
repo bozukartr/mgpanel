@@ -1,4 +1,5 @@
 'use strict';
+const {randomUUID}=require('node:crypto');
 const {identity}=require('./pms-mews-sync-plan');
 function sameScope(data,row){
   return data && ['tenantId','enterpriseId','serviceId','provider','customerId'].every(k=>data[k]===row[k]);
@@ -53,6 +54,8 @@ async function applyAction(db,fieldValue,action,scope){
     const meta={provider:'mews',tenantId:row.tenantId,enterpriseId:row.enterpriseId,serviceId:row.serviceId,customerId:row.customerId};
     const details={room:row.room,checkIn:row.checkIn,checkOut:row.checkOut,status:'in_house',resourceId:row.resourceId,reservationId:row.reservationId};
     const guest={...meta,...details,name:row.name,surname:row.surname||(g?.activeStayId===row.stayId?g.surname:'')||'',birthDate:row.birthDate||(g?.activeStayId===row.stayId?g.birthDate:'')||'',nameKey:row.name.trim().toLocaleLowerCase('tr-TR'),activeStayId:row.stayId,lastUpdated:new Date().toISOString()};
+    // Rotate only for new stays or actual identity changes, not routine refreshes.
+    if(type==='CHECK_IN'||['name','surname','birthDate'].some(k=>g?.[k]!==guest[k]))guest.qrIdentityRevision=randomUUID();
     const stay={...meta,...details,guestId:row.guestId,guestName:row.name};
     if(!ss.exists)stay.createdAt=fieldValue.serverTimestamp();
     tx.set(guestRef,guest,{merge:true});
