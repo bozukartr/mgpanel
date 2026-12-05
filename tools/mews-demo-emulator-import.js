@@ -1,0 +1,46 @@
+'use strict';
+// Apply actual demo-derived plan only to a fresh local emulator project.
+// Never connect to production or emit guest details.
+const assert=require('node:assert/strict');
+const {randomUUID}=require('node:crypto');
+const {applyAction}=require('../functions/pms-mews-sync-write');
+const {planSync}=require('../functions/pms-mews-sync-plan');
+async function verifyDemoImport({cfg,tenantId,snapshot,plan}){
+ if(process.env.MEWS_EMULATOR_IMPORT!=='1'||!/^127\.0\.0\.1:\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST||''))throw Error('Local emulator import guard');
+ if(cfg.baseUrl!=='https://api.mews-demo.com/api/connector/v1'||tenantId!=='demo-smoke-only')throw Error('Demo scope guard');
+ const admin=require('firebase-admin');
+ const projectId='demo-mews-import-'+randomUUID().slice(0,8);
+ const app=admin.initializeApp({projectId},projectId),db=app.firestore(),fv=admin.firestore.FieldValue;
+ const leaseId=randomUUID(),scope={...cfg,tenantId,leaseId,provider:'mews',enabled:true,syncEnabled:true};
+ try{
+  await Promise.all([
+   db.collection('tenants').doc(tenantId).set({name:'Isolated demo'}),
+   db.collection('crmRooms').doc(tenantId).set({rooms:Object.values(cfg.roomMap)}),
+   db.collection('pmsConfig').doc(tenantId).set({...scope,clientToken:'emulator-only-client',accessToken:'emulator-only-access'}),
+   db.collection('pmsSyncLocks').doc(tenantId).set({owner:leaseId,expiresAtMs:Date.now()+180000})
+  ]);
+  scope.clientToken='emulator-only-client';scope.accessToken='emulator-only-access';
+  const actions=plan.actions;
+  assert.ok(actions.length>0&&actions.every(a=>a.type==='CHECK_IN'));
+  for(const a of actions)assert.equal(await applyAction(db,fv,a,scope),'CHECKED_IN');
+  const [guests,stays]=await Promise.all([db.collection('guestDirectory').get(),db.collection('stays').get()]);
+  assert.equal(guests.size,actions.length);assert.equal(stays.size,actions.length);
+  const guestMap=new Map(guests.docs.map(d=>[d.id,d.data()]));
+  const existing=stays.docs.map(d=>{
+   const s=d.data(),g=guestMap.get(s.guestId);
+   assert.equal(g.activeStayId,d.id);assert.equal(g.room,s.room);assert.equal(g.status,'in_house');assert.equal(s.tenantId,tenantId);
+   return {...s,stayId:d.id,name:s.guestName,surname:g.surname,birthDate:g.birthDate};
+  });
+  const again=planSync({tenantId,enterpriseId:cfg.enterpriseId,serviceId:cfg.serviceId,stays:snapshot.stays,existing});
+  assert.equal(again.actions.length,0);
+  const sample=actions[0];
+  assert.equal(await applyAction(db,fv,sample,scope),'ALREADY_EXISTS');
+  assert.equal((await db.collection('guestDirectory').get()).size,guests.size);
+  assert.equal((await db.collection('stays').get()).size,stays.size);
+  console.log(JSON.stringify({step:'isolated-import',guests:guests.size,stays:stays.size,repeatActions:again.actions.length,duplicateCheck:'PASS'}));
+ }finally{
+  try{const response=await fetch('http://'+process.env.FIRESTORE_EMULATOR_HOST+'/emulator/v1/projects/'+projectId+'/databases/(default)/documents',{method:'DELETE'});assert.ok(response.ok);}
+  finally{await app.delete();}
+ }
+}
+module.exports={verifyDemoImport};
