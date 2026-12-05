@@ -94,5 +94,5 @@ test('misafir sepeti: artık sunulmayan kalem çıkarılır, bağlantı hatasın
     assert.equal(offline.r, false);
     assert.equal(offline.cartOut.length, 2);
     // Gönderimden önce de çalışır
-    assert.match(slice(g, '    function submitOrder() {', 'if (!cart.length || !sessionUid) return;'), /pruneCart\(\)/);
+    assert.match(slice(g, '    function submitOrder() {', 'if (sending || !cart.length || !sessionUid) return;'), /pruneCart\(\)/);
 });
