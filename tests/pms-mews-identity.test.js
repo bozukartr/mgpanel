@@ -74,3 +74,35 @@ test('concurrent conflicting completions permit exactly one atomic write',async(
  assert.equal((await audit()).size,1);
  assert.ok(['Verified','Other'].includes((await guest().get()).data().surname));
 });
+
+// Run the actual QR callable against the same emulator used by identity completion.
+// Only the Firebase callable wrapper and rate-limit I/O are substituted.
+test('completed Mews identity authenticates through real QR callable and persists scoped session',async()=>{
+ const fs=require('node:fs'),path=require('node:path');
+ const src=fs.readFileSync(path.join(__dirname,'../functions/index.js'),'utf8');
+ const segment=(a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i+1);assert.ok(i>=0&&j>i);return src.slice(i,j);};
+ const exported={};
+ const build=new Function('exports','onCall','REGION','db','admin','checkGuestLookupRateLimit','clearGuestLookupTarget',
+ segment('function _normTr(s) {','function _istanbulToday()')+
+ 'function _istanbulToday(){return new Date().toISOString().slice(0,10);}\n'+
+ segment('function guestBirthDate(value) {','exports.verifyGuestIdentity =')+
+ segment('exports.verifyGuestIdentity =','function inHouse(guest) {')+
+ segment('function inHouse(guest) {','function matchesCurrentStay('));
+ build(exported,(_,handler)=>handler,'us-central1',db,admin,async()=>true,async()=>{});
+ const ask=(birthDate=input.birthDate,surname=input.surname)=>exported.verifyGuestIdentity({auth:{uid:'qr-user',token:{tenantId:'hotel-a'}},data:{birthDate,surname}});
+ const checkout=new Date(Date.now()+3*86400000).toISOString().slice(0,10);
+ await guest().update({name:'Example Verified',room:'101',checkOut:checkout});
+ const sessionRef=db.collection('verifiedGuestSessions').doc('qr-user');
+ assert.equal((await ask()).reason,'no_match');
+ assert.equal((await sessionRef.get()).exists,false);
+ await run();
+ assert.equal((await ask('1990-01-02')).reason,'no_match');
+ assert.equal((await ask(input.birthDate,'Wrong')).reason,'no_match');
+ const result=await ask();
+ assert.equal(result.ok,true);assert.equal(result.stayId,stayId);assert.equal(result.guestId,guestId);assert.equal(result.room,'101');
+ const session=(await sessionRef.get()).data();
+ assert.equal(session.tenantId,'hotel-a');assert.equal(session.stayId,stayId);assert.equal(session.guestId,guestId);
+ assert.equal(session.verifiedBy,'birthDate');assert.ok(session.expiresAt.toMillis()>Date.now());
+ await guest().update({status:'checked_out'});
+ assert.equal((await ask()).reason,'no_match');
+});
