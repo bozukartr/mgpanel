@@ -195,6 +195,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const date = new Date(iso + 'T12:00:00');
         return Number.isFinite(date.getTime()) ? date.toLocaleDateString('tr-TR', { day: 'numeric', month: 'short' }) : iso;
     };
+    const isMewsManaged = guest => !!guest && (guest.provider === 'mews' || String(guest.id || '').startsWith('mews_'));
     const missingInfo = guest => !CrmRooms.roomOf(guest) || !guest.checkIn || !guest.checkOut || !hasBirthDate(guest);
     const avatar = guest => {
         const parts = String(guest.name || '?').trim().split(/\s+/);
@@ -446,12 +447,13 @@ document.addEventListener('DOMContentLoaded', () => {
                     <div class="guest-contact">
                         ${facts.map(([key, label]) => `<div><b>${label}</b> ${esc(guest[key])}</div>`).join('')}
                     </div>
-                    ${(!hasBirthDate(guest) && guest.status === 'in_house') ? `<div class="profile-warn">${crmIc('alert')} QR girişi için Düzenle bölümünden tam doğum tarihini girin.</div>` : ''}
+                    ${(!hasBirthDate(guest) && guest.status === 'in_house') ? `<div class="profile-warn">${crmIc('alert')} ${isMewsManaged(guest) ? 'QR girişi için doğum tarihini Mews üzerinden tamamlayın.' : 'QR girişi için Düzenle bölümünden tam doğum tarihini girin.'}</div>` : ''}
                 </div>
                 <!-- Buton hiyerarşisi: tek birincil eylem (Giriş/Çıkış), diğerleri
                      nötr; Sil yıkıcı ama sessiz. Eskiden turuncu/gri/mor/kırmızı
                      dört renkli buton yan yanaydı. -->
                 <div class="profile-actions">
+                    ${isMewsManaged(guest) ? `<div class="profile-warn">${crmIc('link')} Mews PMS tarafından yönetiliyor. Kimlik ve konaklama değişikliklerini Mews üzerinden yapın.</div>` : `
                     ${guest.status === 'pre_arrival' ? `
                     <button class="crm-act primary" onclick="toggleStatus('${guest.id}', 'in_house')">${crmIc('check')} Giriş Yap</button>
                     ` : `
@@ -464,6 +466,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     <button class="crm-act" onclick="openMergeModal('${guest.id}')">${crmIc('link')} Birleştir</button>
                     <button class="crm-act danger" onclick="deleteGuest('${guest.id}')" aria-label="Misafiri sil">${crmIc('trash')} Sil</button>
                     ` : ''}
+                    `}
                 </div>
             </div>
 
@@ -550,6 +553,7 @@ document.addEventListener('DOMContentLoaded', () => {
     window.toggleStatus = async (guestId, newStatus) => {
         const guest = guestDirectory.find(g => g.id === guestId);
         if (!guest) return;
+        if (isMewsManaged(guest)) return showToast('Konaklama Mews tarafından yönetiliyor.', true);
         if (newStatus === 'in_house') {
             openGuestForm(guest, true);
             return;
@@ -570,6 +574,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // denetimi: misafir adının onclick içine ham/eksik-escape edilmiş şekilde
         // yerleştirilmesi stored XSS'e yol açıyordu).
         const guest = guestDirectory.find(g => g.id === guestId);
+        if (isMewsManaged(guest) || String(guestId).startsWith('mews_')) return showToast('Mews misafiri silinemez.', true);
         const guestName = guest ? guest.name : guestId;
 
         if (!confirm(`${guestName} profili kalıcı olarak silinsin mi?\n\nMisafir listeden kaldırılır; geçmiş talep kayıtları korunur.`)) {
@@ -594,7 +599,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!sel) return;
         const s = (search || '').toLowerCase();
         const opts = guestDirectory
-            .filter(g => g.id !== mergePrimaryId)
+            .filter(g => g.id !== mergePrimaryId && !isMewsManaged(g))
             .filter(g => !s || g.name.toLowerCase().includes(s) || (g.room && g.room.toLowerCase().includes(s)))
             .sort((a, b) => a.name.localeCompare(b.name));
         const statusLabel = (st) => st === 'in_house' ? 'Konaklayan' : (st === 'pre_arrival' ? 'Bekleyen' : 'Çıkış yaptı');
@@ -607,6 +612,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!isAdminUser) return showToast('Misafir birleştirmeyi yalnızca yönetici yapabilir.', true);
         const primary = guestDirectory.find(g => g.id === primaryId);
         if (!primary) return;
+        if (isMewsManaged(primary)) return showToast('Mews misafiri birleştirilemez.', true);
         mergePrimaryId = primaryId;
         document.getElementById('mergePrimaryName').textContent = primary.name;
         document.getElementById('mergeSearch').value = '';
@@ -631,6 +637,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const primary = guestDirectory.find(g => g.id === mergePrimaryId);
         const secondary = guestDirectory.find(g => g.id === secondaryId);
         if (!primary || !secondary) return showToast('Misafir bulunamadı.', true);
+        if (isMewsManaged(primary) || isMewsManaged(secondary)) return showToast('Mews misafiri birleştirilemez.', true);
 
         if (!confirm(`"${secondary.name}" profili "${primary.name}" ile birleştirilsin mi?\n\n"${secondary.name}" adına kayıtlı tüm rezervasyon, talep ve notlar "${primary.name}" profiline taşınır ve mükerrer profil silinir. Bu işlem geri alınamaz.`)) {
             return;
@@ -865,6 +872,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function openGuestForm(guest, checkingIn = false) {
+        if (isMewsManaged(guest)) return showToast('Misafir Mews üzerinden düzenlenmelidir.', true);
         if (saving) return;
         editing = guest || null;
         returnFocus = document.activeElement;
@@ -1000,6 +1008,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     form.addEventListener('submit', async event => {
         event.preventDefault();
+        if (isMewsManaged(editing)) return showToast('Misafir Mews üzerinden düzenlenmelidir.', true);
         if (saving) return;
         updateDates(form);
         if (!form.reportValidity()) return;
