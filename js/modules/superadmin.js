@@ -831,6 +831,7 @@
         const t = tenants.find(x => x.id === id); if (!t) return;
         currentPmsTenant = id;
         const generation = ++pmsModalGeneration;
+        resetSyncControls();
         resetMewsDiscovery();
         testedMewsFingerprint = null;
         clearMewsSecrets();
@@ -1170,6 +1171,63 @@
             if(generation===pmsModalGeneration&&sequence===mewsDiscoverySequence)status.textContent='Keşif başarısız: '+(e.message||'hata');
         }
     }
+    let syncControlSequence=0;
+    let syncControlBusy=false;
+    let syncControlState=null;
+    function renderSyncControls(){
+        const state=syncControlState;
+        $('pmsMewsSyncRefresh').disabled=syncControlBusy;
+        $('pmsMewsSyncPreview').disabled=syncControlBusy;
+        $('pmsMewsSyncRun').disabled=syncControlBusy||!state?.released||!state?.enabled;
+        $('pmsMewsSyncStop').disabled=syncControlBusy||!state?.enabled;
+        $('pmsMewsSyncState').textContent=state
+            ? (state.enabled?'Otomatik senkronizasyon açık':'Otomatik senkronizasyon kapalı')+
+              (!state.released?' · Aktif aktarım kilitli':'')+
+              (state.last?' · Son işlem: '+state.last.status+(state.last.finishedAtMs?' · '+new Date(state.last.finishedAtMs).toLocaleString('tr-TR'):''):' · Henüz işlem yok')
+            : 'Durum henüz sorgulanmadı.';
+    }
+    function resetSyncControls(){
+        ++syncControlSequence;
+        syncControlBusy=false;syncControlState=null;
+        $('pmsMewsSyncResult').textContent='';
+        renderSyncControls();
+    }
+    function formatSyncCounts(counts){
+        const names={CHECK_IN:'Yeni giriş',UPDATE_STAY:'Konaklama güncelleme',CHECK_OUT:'Çıkış',CHECKED_IN:'Gerçekleşen giriş',UPDATED:'Güncellenen konaklama',CHECKED_OUT:'Gerçekleşen çıkış',issues:'İnceleme gerektiren kayıt'};
+        return Object.entries(counts||{}).map(([k,v])=>(names[k]||k)+': '+v).join('\n');
+    }
+    async function syncControl(mode){
+        if(syncControlBusy||$('pmsProvider').value!=='mews')return;
+        if(mode==='run'&&!confirm('Kaydedilmiş Mews ayarlarıyla CRM misafir kayıtları güncellenecek. Devam edilsin mi?'))return;
+        if(mode==='disable'&&!confirm('Otomatik senkronizasyon durdurulsun mu?'))return;
+        const generation=pmsModalGeneration,sequence=++syncControlSequence,tenant=currentPmsTenant;
+        const output=$('pmsMewsSyncResult');
+        const isCurrent=()=>generation===pmsModalGeneration&&sequence===syncControlSequence&&$('pmsProvider').value==='mews'&&$('pmsModal').classList.contains('show');
+        syncControlBusy=true;renderSyncControls();
+        output.textContent='Sorgulanıyor…';
+        try{
+            const call=firebase.app().functions('us-central1').httpsCallable('pmsMewsSyncControl',{timeout:185000});
+            const {data}=await call({tenantId:tenant,mode});
+            if(!isCurrent())return;
+            if(mode==='status'){
+                syncControlState=data;
+                output.textContent=data.last?formatSyncCounts(data.last.counts)+(data.last.durationMs!=null?'\nSüre: '+Math.round(data.last.durationMs/1000)+' sn':''):'Henüz senkronizasyon kaydı yok.';
+            }else if(mode==='preview'){
+                const issues=formatSyncCounts(data.issues);
+                output.textContent='Ön izleme — CRM verisi değişmedi.\n'+formatSyncCounts(data.counts)+(issues?'\nİnceleme:\n'+issues:'');
+            }else if(mode==='disable'){
+                if(syncControlState)syncControlState.enabled=false;
+                output.textContent='Otomatik senkronizasyon durduruldu.';
+            }else{
+                output.textContent='İşlem sonucu: '+data.status+'\n'+formatSyncCounts(data.counts);
+            }
+        }catch(e){if(isCurrent())output.textContent='İşlem başarısız: '+(e.message||'hata');}
+        finally{if(sequence===syncControlSequence){syncControlBusy=false;renderSyncControls();}}
+    }
+    $('pmsMewsSyncRefresh').addEventListener('click',()=>syncControl('status'));
+    $('pmsMewsSyncPreview').addEventListener('click',()=>syncControl('preview'));
+    $('pmsMewsSyncRun').addEventListener('click',()=>syncControl('run'));
+    $('pmsMewsSyncStop').addEventListener('click',()=>syncControl('disable'));
     $('pmsMewsDiscover').addEventListener('click',()=>discoverMews(false));
     $('pmsMewsLoadRooms').addEventListener('click',()=>discoverMews(true));
     $('pmsMewsServiceSelect').addEventListener('change',()=>{
@@ -1199,7 +1257,7 @@
         }catch(e){$('pmsMewsDiscoveryStatus').textContent=e.message;}
     });
     $('pmsMewsClear').addEventListener('click',()=>{if(confirm('Tüm oda eşleştirme seçimleri temizlensin mi?'))writeMewsMapping({});});
-    $('pmsProvider').addEventListener('change', () => {resetMewsDiscovery();applyPmsPreset($('pmsProvider').value);});
+    $('pmsProvider').addEventListener('change', () => {resetSyncControls();resetMewsDiscovery();applyPmsPreset($('pmsProvider').value);});
     $('pmsTestBtn').addEventListener('click', testPms);
     $('pmsSave').addEventListener('click', savePms);
 
