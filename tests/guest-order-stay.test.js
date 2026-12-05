@@ -25,11 +25,11 @@ function handlers(db) {
     const itemIndex = source.slice(start, source.indexOf('\n}', start) + 2);
     const register = (_, handler) => handler;
     const normalize = name => String(name || '').toLowerCase();
-    return new Function('db', 'admin', 'onCall', 'onDocumentWritten', 'REGION',
+    return new Function('db', 'admin', 'FieldValue', 'Timestamp', 'FieldPath', 'onCall', 'onDocumentWritten', 'REGION',
         '_istanbulToday', '_normTr', 'checkGuestLookupRateLimit', 'clearGuestLookupTarget',
         'HttpsError', 'guestStay', 'orderBridge',
         'const exports = {};\n' + body + itemIndex + rating + profile + '\nreturn { ...exports, requireOrderStay };')(
-        db, firebase, register, register, 'test', () => '2026-12-04', normalize,
+        db, firebase, firebase.firestore.FieldValue, firebase.firestore.Timestamp, firebase.firestore.FieldPath, register, register, 'test', () => '2026-12-04', normalize,
         () => true, () => {}, Error, require('../functions/guest-stay'), require('../functions/order-bridge'));
 }
 
