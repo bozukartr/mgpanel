@@ -30,3 +30,15 @@ test('tenant identity isolation',()=>{
 test('processed and started simultaneously does not write',()=>{
  const a=plan([stay],rows(),[{enterpriseId:'ent-a',serviceId:'svc-a',reservationId:'r1',state:'Processed'}]);assert.equal(a.actions.length,0);assert.ok(a.issues.every(i=>i.code==='CONFLICTING_RESERVATION_STATE'));
 });
+
+test('missing upstream identity does not plan erasure of current stay fields',()=>{
+ const missing={...stay,guests:stay.guests.map(g=>({...g,surname:'',birthDate:''}))};
+ assert.deepEqual(plan([missing],rows()).actions,[]);
+ const changed=plan([{...missing,checkOut:'2026-12-10'}],rows()).actions;
+ assert.equal(changed.length,2);
+ assert.ok(changed.every(a=>a.changed.length===1&&a.changed[0]==='checkOut'&&a.row.birthDate===''));
+});
+test('nonempty upstream identity still plans a correction',()=>{
+ const updated={...stay,guests:stay.guests.map(g=>({...g,birthDate:'1992-03-03'}))};
+ assert.ok(plan([updated],rows()).actions.every(a=>a.changed.includes('birthDate')));
+});
