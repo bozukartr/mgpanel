@@ -523,3 +523,34 @@ html.theme-dark #roomNumbers {
     background: var(--bg);
     color: var(--text-main);
 }
+html.theme-dark #mewsIdentityDialog {
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-main);
+}
+html.theme-dark #mewsIdentityDialog::backdrop {
+    background: rgba(57, 68, 94, 0.55);
+}
+html.theme-dark #mewsIdentityDialog p {
+    color: var(--text-muted);
+}
+html.theme-dark #mewsIdentityDialog #mewsIdentityGuest {
+    color: var(--text-main);
+}
+html.theme-dark #mewsIdentityDialog input:not([type="checkbox"]) {
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text-main);
+}
+html.theme-dark #mewsIdentityDialog input[type="checkbox"] {
+    accent-color: var(--primary);
+}
+html.theme-dark #mewsIdentityDialog :focus-visible {
+    outline: 3px solid var(--primary);
+}
+html.theme-dark #mewsIdentityError {
+    color: var(--text-main);
+}
+html.theme-dark.theme-dark #mewsIdentityDialog::backdrop {
+    background: rgba(61, 61, 61, 0.65);
+}
