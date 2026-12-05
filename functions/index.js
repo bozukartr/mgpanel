@@ -863,6 +863,24 @@ exports.pmsDiscoverMews = onCall({ region: REGION, timeoutSeconds: 120, secrets:
   }
 });
 
+// Scheduled polling is intentionally opt-in; existing PMS configurations
+// without syncEnabled are excluded. No client-supplied synchronization actions.
+exports.pmsMewsScheduledSync = require('firebase-functions/v2/scheduler').onSchedule({
+  region: REGION, schedule: 'every 1 minutes', timeoutSeconds: 540,
+  maxInstances: 1, secrets: [PMS_CRED_ENC_KEY]
+}, async () => {
+  const snap = await db.collection('pmsConfig').where('syncEnabled','==',true).get();
+  const hotels = snap.docs.filter(d=>d.data().provider==='mews'&&d.data().enabled===true);
+  const deps = {fetch:(url,init)=>fetch(url,init),assertSafeUrl:assertSafeOutboundUrl,decrypt:pmsDecrypt};
+  const {runTenant}=require('./pms-mews-sync-runner');
+  // Bound parallel requests to avoid simultaneous bursts against Mews.
+  const started=Date.now();
+  for(let i=0;i<hotels.length;i+=3){
+    if(Date.now()-started>300000)break;
+    await Promise.allSettled(hotels.slice(i,i+3).map(d=>runTenant(db,admin.firestore.FieldValue,d.id,deps)));
+  }
+});
+
 const PMS_MAP_FIELDS = ['name', 'room', 'checkIn', 'checkOut', 'vip', 'phone', 'email', 'birthDate'];
 exports.pmsSaveConfig = onCall({ region: REGION, secrets: [PMS_CRED_ENC_KEY] }, async (request) => {
   if (!request.auth) throw new HttpsError('unauthenticated', 'Giriş gerekli.');
@@ -1003,7 +1021,7 @@ const TENANT_FIELD_COLLECTIONS = [
   'screenLocks'          // ortak cihaz ekran kilidi (PIN özeti)
 ];
 const TENANT_DOC_COLLECTIONS = [
-  'maintenance', 'financeConfig', 'pmsConfig', 'pmsOAuthCache', 'guestConfig',
+  'maintenance', 'financeConfig', 'pmsConfig', 'pmsOAuthCache', 'pmsSyncLocks', 'pmsSyncStatus', 'guestConfig',
   'notifyConfig', 'issueConfig', 'restConfig', 'restCounters', 'shiftConfig', 'crmRooms'
 ];
 
