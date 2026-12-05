@@ -88,6 +88,11 @@
                         <span class="mh-label">Talepler</span>
                         <span class="mh-count" id="mhCountAll">0</span>
                     </button>
+                    <button class="mh-card" data-mob="planned">
+                        <span class="mh-ico" data-ic="hourglass"></span>
+                        <span class="mh-label">Planlanan</span>
+                        <span class="mh-count" id="mhCountPlanned">0</span>
+                    </button>
                     <button class="mh-card" data-mob="mine">
                         <span class="mh-ico" data-ic="wrench"></span>
                         <span class="mh-label">İşlerim</span>
@@ -130,6 +135,7 @@
                         <button class="mlb-sg active" data-seg="all">Tümü</button>
                         <button class="mlb-sg" data-seg="Following">Bekliyor</button>
                         <button class="mlb-sg" data-seg="InProgress">İşlemde</button>
+                        <button class="mlb-sg" data-seg="Planned">Planlanan</button>
                         <button class="mlb-sg" data-seg="Solved">Bitti</button>
                     </div>
                 </div>
@@ -170,6 +176,10 @@
                             <div class="gi-pill total active" id="filterTotal" title="Tüm talepler">
                                 <span class="gi-pill-val" id="statTotal">0</span>
                                 <span class="gi-pill-label">Toplam</span>
+                            </div>
+                            <div class="gi-pill total" id="filterPlanned" title="İleri zamanlı talepler">
+                                <span class="gi-pill-val" id="statPlanned">0</span>
+                                <span class="gi-pill-label">Planlanan</span>
                             </div>
                             <div class="gi-pill following" id="filterFollowing" title="Departmanın henüz üstlenmediği talepler">
                                 <span class="gi-pill-val" id="statFollowing">0</span>
@@ -521,7 +531,7 @@
          butonla açılamayan bir modaldı; kayıt raporları Raporlar sayfasında. -->
 
     <script src="js/modules/pms.js?v=20261111c"></script>
-    <script src="js/modules/panel.js?v=20261112n"></script>
+    <script src="js/modules/panel.js?v=20261205f"></script>
     <script src="js/modules/room-access.js"></script>
     <script src="js/core/service-icons.js?v=20261111b"></script>
     <script src="js/modules/guest-orders.js?v=20261112a"></script>
