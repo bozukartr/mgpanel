@@ -73,3 +73,24 @@ test('Retry-After seconds, HTTP date and missing header use expected cooldown',a
   assert.equal(calls,2);
  }
 });
+
+test('expired operation deadline prevents any network request',async()=>{
+ let calls=0;
+ const c=client(async()=>{calls++;return json({});},{deadlineMs:Date.now()-1});
+ await assert.rejects(c.request('configuration/get'),/operation deadline exceeded/);
+ assert.equal(calls,0);
+});
+test('deadline exhausted during URL validation prevents HTTP request',async t=>{
+ let now=Date.now(),calls=0;
+ t.mock.method(Date,'now',()=>now);
+ const c=client(async()=>{calls++;return json({});},{deadlineMs:now+100,assertSafeUrl:async()=>{now+=100;}});
+ await assert.rejects(c.request('configuration/get'),/operation deadline exceeded/);
+ assert.equal(calls,0);
+});
+test('operation deadline discards incomplete pagination snapshot',async t=>{
+ let now=Date.now(),calls=0;
+ t.mock.method(Date,'now',()=>now);
+ const c=client(async()=>{calls++;now+=100;return json({Reservations:[{Id:'1'}],Cursor:'next'});},{deadlineMs:now+100});
+ await assert.rejects(c.all('reservations/getAll/2023-06-06','Reservations'),/operation deadline exceeded/);
+ assert.equal(calls,1);
+});
