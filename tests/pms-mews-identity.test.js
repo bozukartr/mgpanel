@@ -82,13 +82,13 @@ test('completed Mews identity authenticates through real QR callable and persist
  const src=fs.readFileSync(path.join(__dirname,'../functions/index.js'),'utf8');
  const segment=(a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i+1);assert.ok(i>=0&&j>i);return src.slice(i,j);};
  const exported={};
- const build=new Function('exports','onCall','REGION','db','admin','checkGuestLookupRateLimit','clearGuestLookupTarget',
+ const build=new Function('exports','onCall','REGION','db','admin','FieldValue','Timestamp','FieldPath','checkGuestLookupRateLimit','clearGuestLookupTarget',
  segment('function _normTr(s) {','function _istanbulToday()')+
  'function _istanbulToday(){return new Date().toISOString().slice(0,10);}\n'+
  segment('function guestBirthDate(value) {','exports.verifyGuestIdentity =')+
  segment('exports.verifyGuestIdentity =','function inHouse(guest) {')+
  segment('function inHouse(guest) {','function matchesCurrentStay('));
- build(exported,(_,handler)=>handler,'us-central1',db,admin,async()=>true,async()=>{});
+ build(exported,(_,handler)=>handler,'us-central1',db,admin,admin.firestore.FieldValue,admin.firestore.Timestamp,admin.firestore.FieldPath,async()=>true,async()=>{});
  const ask=(birthDate=input.birthDate,surname=input.surname)=>exported.verifyGuestIdentity({auth:{uid:'qr-user',token:{tenantId:'hotel-a'}},data:{birthDate,surname}});
  const checkout=new Date(Date.now()+3*86400000).toISOString().slice(0,10);
  await guest().update({name:'Example Verified',room:'101',checkOut:checkout});
