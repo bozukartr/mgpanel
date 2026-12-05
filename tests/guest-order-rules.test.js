@@ -304,3 +304,24 @@ test('durum alanı hiç yazılmamış (eski/PMS) konaklayan kaydı talep açabil
   const db = anonCtx(env, 'guest-6').firestore();
   await assertSucceeds(addDoc(collection(db, 'guestOrders'), baseOrder({ sessionUid: 'guest-6', guestId: 'guest-legacy', stayId: 'stay-legacy', room: '512' })));
 });
+
+test('identity revision change immediately rejects stale QR session before trigger cleanup',async()=>{
+ const guestId='guest-revision',stayId='stay-revision',uid='guest-revision-user';
+ await env.withSecurityRulesDisabled(async ctx=>{
+  const db=ctx.firestore();
+  await setDoc(doc(db,'guestDirectory',guestId),{tenantId:T,room:'101',status:'in_house',activeStayId:stayId,checkOut:'2099-01-01',qrIdentityRevision:'revision-a',provider:'mews'});
+  await setDoc(doc(db,'verifiedGuestSessions',uid),{tenantId:T,guestId,stayId,room:'101',checkout:'2099-01-01',verifiedBy:'birthDate',expiresAt:Timestamp.fromMillis(Date.now()+3600000),qrIdentityRevision:'revision-a'});
+ });
+ const db=anonCtx(env,uid).firestore();
+ const order=baseOrder({guestId,stayId,sessionUid:uid});
+ await assertSucceeds(addDoc(collection(db,'guestOrders'),order));
+ await env.withSecurityRulesDisabled(async ctx=>{
+  await updateDoc(doc(ctx.firestore(),'guestDirectory',guestId),{qrIdentityRevision:'revision-b'});
+ });
+ await assertFails(addDoc(collection(db,'guestOrders'),order));
+ await assertFails(updateDoc(doc(db,'verifiedGuestSessions',uid),{qrIdentityRevision:'revision-b'}));
+ await env.withSecurityRulesDisabled(async ctx=>{
+  await updateDoc(doc(ctx.firestore(),'verifiedGuestSessions',uid),{qrIdentityRevision:'revision-b'});
+ });
+ await assertSucceeds(addDoc(collection(db,'guestOrders'),order));
+});
