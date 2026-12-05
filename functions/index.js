@@ -679,7 +679,8 @@ async function pmsRunLookup(cfg, query, tenantId, opts) {
     fetch: (url, init) => fetch(url, init),
     assertSafeUrl: assertSafeOutboundUrl,
     decrypt: pmsDecrypt,
-    tokenCache: pmsTokenCache(tenantId, !opts.test)
+    tokenCache: pmsTokenCache(tenantId, !opts.test),
+    mewsTenantId: opts.test ? null : tenantId
   };
   try {
     return await pmsCore.runLookup(cfg, query, deps, { diagnose: !!opts.test });
@@ -899,7 +900,16 @@ exports.pmsSaveConfig = onCall({ region: REGION, secrets: [PMS_CRED_ENC_KEY] }, 
   if (out.provider === 'generic' && out.baseUrl && !/^https?:\/\//i.test(out.baseUrl)) {
     throw new HttpsError('invalid-argument', 'Base URL http:// veya https:// ile başlamalı.');
   }
-  if (out.provider === 'mews') Object.assign(out, mewsConfigFields(cfg, existing));
+  if (out.provider === 'mews') {
+    Object.assign(out, mewsConfigFields(cfg, existing));
+    const tenant = await db.collection('tenants').doc(tenantId).get();
+    if (!tenant.exists) throw new HttpsError('not-found','Otel bulunamadı.');
+    const inventory = (await db.collection('crmRooms').doc(tenantId).get()).data()?.rooms;
+    const allowed = new Set(Array.isArray(inventory) ? inventory.filter(r=>typeof r==='string') : []);
+    const mapped = Object.values(out.roomMap);
+    if (mapped.some(room=>!allowed.has(room))) throw new HttpsError('invalid-argument','Eşleştirmede CRM envanterinde bulunmayan oda var.');
+    if (out.enabled && !mapped.length) throw new HttpsError('failed-precondition','Mews etkinleştirilmeden önce en az bir oda eşleştirilmeli.');
+  }
   else Object.assign(out, {clientToken:'',accessToken:'',enterpriseId:'',serviceId:'',timeZone:'',roomMap:{}});
   const newApiKey = String(cfg.apiKey || '').trim();
   out.apiKey = newApiKey ? pmsEncrypt(newApiKey) : (existing.apiKey || '');
