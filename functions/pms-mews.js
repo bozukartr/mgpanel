@@ -27,6 +27,14 @@ function createMewsClient(cfg, deps) {
     const now=Date.now();
     for(const [k,until] of throttled)if(until<=now)throttled.delete(k);
     if((throttled.get(key)||0)>now)throw new Error('Mews HTTP 429');
+    if(deps.throttleStore){
+      let until;
+      try{until=await deps.throttleStore.until(key);}catch(_){throw new Error('Mews cooldown store unavailable');}
+      if(until>Date.now()){
+        throttled.set(key,Math.max(throttled.get(key)||0,until));
+        throw new Error('Mews HTTP 429');
+      }
+    }
     const url = base + '/' + endpoint;
     await deps.assertSafeUrl(url, 'Mews');
     const ctrl = new AbortController();
@@ -41,6 +49,7 @@ function createMewsClient(cfg, deps) {
         const now=Date.now(),delay=retryDelay(response.headers.get('Retry-After'),now);
         throttled.set(key,Math.max(throttled.get(key)||0,now+delay));
         if(response.body)await response.body.cancel().catch(()=>{});
+        if(deps.throttleStore)await deps.throttleStore.block(key,throttled.get(key));
         throw new Error('Mews HTTP 429');
       }
       if (!response.ok) throw new Error('Mews HTTP ' + response.status);
