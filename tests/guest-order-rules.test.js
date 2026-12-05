@@ -8,14 +8,14 @@
  *     canlı kontrolüyle bağlıdır — checkout sonrası oturum otomatik geçersiz.
  *   - sistemin KANITLA bildiği (check-out yapılmış, roomAccess.open=false)
  *     bir odaya, doğrulanmış oturum olsa BİLE sipariş açılamaz (ek katman).
- *   - verifiedGuestSessions dokümanı istemciye (personel veya misafir) hiç
- *     okunamaz/yazılamaz — yalnızca Admin SDK.
+ *   - Misafir kendi oturumunu okuyabilir; başka oturumu okuyamaz veya
+ *     doğrulama belgesi yazamaz. Sunucu doğrulaması zorunludur.
  * Emülatörde firestore.rules'un GERÇEK halini yükler. */
 'use strict';
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { assertFails, assertSucceeds } = require('@firebase/rules-unit-testing');
-const { doc, setDoc, getDoc, updateDoc, collection, addDoc } = require('firebase/firestore');
+const { doc, setDoc, getDoc, updateDoc, collection, addDoc, Timestamp } = require('firebase/firestore');
 const { rulesEnv, anonCtx } = require('./helpers');
 
 const PID = 'guest-order-rules-test';
@@ -24,7 +24,7 @@ let env;
 
 function baseOrder(overrides) {
   return Object.assign({
-    sessionUid: 'guest-1',
+    sessionUid: 'guest-1', guestId: 'guest-101', stayId: 'stay-101',
     status: 'pending',
     tenantId: T,
     room: '101',
@@ -41,18 +41,18 @@ before(async () => {
 
     // guestDirectory: 101 in_house (doğrulanmış oturumla eşleşecek), 204
     // checked_out (guestDirectory tarafında da artık in_house değil).
-    await s(d(db, 'guestDirectory', 'guest-101'), { tenantId: T, room: '101', status: 'in_house', name: 'Ayşe Yılmaz', birthYear: 1990 });
-    await s(d(db, 'guestDirectory', 'guest-204'), { tenantId: T, room: '204', status: 'checked_out', name: 'Eski Misafir', birthYear: 1985 });
+    await s(d(db, 'guestDirectory', 'guest-101'), { tenantId: T, room: '101', status: 'in_house', name: 'Ayşe Yılmaz', birthDate: '1990-01-01', activeStayId: 'stay-101', checkOut: '2099-01-01' });
+    await s(d(db, 'guestDirectory', 'guest-204'), { tenantId: T, room: '204', status: 'checked_out', name: 'Eski Misafir', birthDate: '1985-01-01', activeStayId: 'stay-204', checkOut: '2099-01-01' });
 
     // verifyGuestIdentity callable'ının yazdığı doğrulanmış oturum —
     // guest-1 gerçekten 101 numaralı odada doğrulanmış.
-    await s(d(db, 'verifiedGuestSessions', 'guest-1'), { tenantId: T, guestId: 'guest-101', room: '101' });
+    await s(d(db, 'verifiedGuestSessions', 'guest-1'), { tenantId: T, guestId: 'guest-101', room: '101', stayId: 'stay-101', checkout: '2099-01-01', verifiedBy: 'birthDate', expiresAt: Timestamp.fromMillis(Date.now()+3600000) });
     // guest-2: 204'te (artık checked_out olan) bir misafire bağlı ESKİ bir
     // doğrulanmış oturum — checkout sonrası guestDirectory.status kontrolü
     // sayesinde bu oturum artık GEÇERSİZ olmalı (canlı kontrol).
-    await s(d(db, 'verifiedGuestSessions', 'guest-2'), { tenantId: T, guestId: 'guest-204', room: '204' });
+    await s(d(db, 'verifiedGuestSessions', 'guest-2'), { tenantId: T, guestId: 'guest-204', room: '204', stayId: 'stay-204', checkout: '2099-01-01', verifiedBy: 'birthDate', expiresAt: Timestamp.fromMillis(Date.now()+3600000) });
     // guest-3: farklı bir tenant için doğrulanmış — cross-tenant reddedilmeli.
-    await s(d(db, 'verifiedGuestSessions', 'guest-3'), { tenantId: 'hotel-b', guestId: 'guest-101', room: '101' });
+    await s(d(db, 'verifiedGuestSessions', 'guest-3'), { tenantId: 'hotel-b', guestId: 'guest-101', room: '101', stayId: 'stay-101', checkout: '2099-01-01', verifiedBy: 'birthDate', expiresAt: Timestamp.fromMillis(Date.now()+3600000) });
 
     // roomAccess: 204 sistemin KANITLA kapalı bildiği bir oda (ek katman).
     await s(d(db, 'roomAccess', T + '__204'), { tenantId: T, open: false });
@@ -78,7 +78,7 @@ test('HİÇ doğrulanmamış oturum sipariş OLUŞTURAMAZ', async () => {
 
 test('checkout sonrası (guestDirectory.status artık in_house değil) eski doğrulanmış oturum GEÇERSİZDİR', async () => {
   const db = anonCtx(env, 'guest-2').firestore();
-  await assertFails(addDoc(collection(db, 'guestOrders'), baseOrder({ sessionUid: 'guest-2', room: '204' })));
+  await assertFails(addDoc(collection(db, 'guestOrders'), baseOrder({ sessionUid: 'guest-2', guestId: 'guest-204', stayId: 'stay-204', room: '204' })));
 });
 
 test('farklı tenant için doğrulanmış oturum bu tenant’a sipariş açamaz', async () => {
@@ -93,16 +93,17 @@ test('KANITLANMIŞ kapalı (check-out yapılmış roomAccess) odaya, doğrulanm�
   await env.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
     const { doc: d, setDoc: s } = require('firebase/firestore');
-    await s(d(db, 'guestDirectory', 'guest-204b'), { tenantId: T, room: '204', status: 'in_house', name: 'Yeni Misafir', birthYear: 1992 });
-    await s(d(db, 'verifiedGuestSessions', 'guest-4'), { tenantId: T, guestId: 'guest-204b', room: '204' });
+    await s(d(db, 'guestDirectory', 'guest-204b'), { tenantId: T, room: '204', status: 'in_house', name: 'Yeni Misafir', birthDate: '1992-01-01', activeStayId: 'stay-204b', checkOut: '2099-01-01' });
+    await s(d(db, 'verifiedGuestSessions', 'guest-4'), { tenantId: T, guestId: 'guest-204b', room: '204', stayId: 'stay-204b', checkout: '2099-01-01', verifiedBy: 'birthDate', expiresAt: Timestamp.fromMillis(Date.now()+3600000) });
   });
   const db = anonCtx(env, 'guest-4').firestore();
-  await assertFails(addDoc(collection(db, 'guestOrders'), baseOrder({ sessionUid: 'guest-4', room: '204' })));
+  await assertFails(addDoc(collection(db, 'guestOrders'), baseOrder({ sessionUid: 'guest-4', guestId: 'guest-204b', stayId: 'stay-204b', room: '204' })));
 });
 
-test('verifiedGuestSessions istemciye (misafir dahil) hiç okunamaz', async () => {
+test('misafir yalnızca kendi doğrulanmış oturumunu okuyabilir', async () => {
   const db = anonCtx(env, 'guest-1').firestore();
-  await assertFails(getDoc(doc(db, 'verifiedGuestSessions', 'guest-1')));
+  await assertSucceeds(getDoc(doc(db, 'verifiedGuestSessions', 'guest-1')));
+  await assertFails(getDoc(doc(db, 'verifiedGuestSessions', 'guest-2')));
 });
 
 test('verifiedGuestSessions istemciye (misafir dahil) hiç yazılamaz', async () => {
@@ -284,22 +285,22 @@ test('oda değişikliği: misafir başka odaya taşındıysa ESKİ odaya talep a
     const db = ctx.firestore();
     const { doc: d, setDoc: s } = require('firebase/firestore');
     // Doğrulama 305'te yapıldı, sonra resepsiyon misafiri 410'a taşıdı.
-    await s(d(db, 'guestDirectory', 'guest-moved'), { tenantId: T, room: '410', status: 'in_house', name: 'Taşınan Misafir', birthYear: 1980 });
-    await s(d(db, 'verifiedGuestSessions', 'guest-5'), { tenantId: T, guestId: 'guest-moved', room: '305' });
+    await s(d(db, 'guestDirectory', 'guest-moved'), { tenantId: T, room: '410', status: 'in_house', name: 'Taşınan Misafir', birthDate: '1980-01-01', activeStayId: 'stay-moved', checkOut: '2099-01-01' });
+    await s(d(db, 'verifiedGuestSessions', 'guest-5'), { tenantId: T, guestId: 'guest-moved', room: '305', stayId: 'stay-moved', checkout: '2099-01-01', verifiedBy: 'birthDate', expiresAt: Timestamp.fromMillis(Date.now()+3600000) });
   });
   const db = anonCtx(env, 'guest-5').firestore();
-  await assertFails(addDoc(collection(db, 'guestOrders'), baseOrder({ sessionUid: 'guest-5', room: '305' })));
+  await assertFails(addDoc(collection(db, 'guestOrders'), baseOrder({ sessionUid: 'guest-5', guestId: 'guest-moved', stayId: 'stay-moved', room: '305' })));
   // Yeni odaya da (yeniden doğrulamadan) açılamaz — oturum 305'e bağlı.
-  await assertFails(addDoc(collection(db, 'guestOrders'), baseOrder({ sessionUid: 'guest-5', room: '410' })));
+  await assertFails(addDoc(collection(db, 'guestOrders'), baseOrder({ sessionUid: 'guest-5', guestId: 'guest-moved', stayId: 'stay-moved', room: '410' })));
 });
 
 test('durum alanı hiç yazılmamış (eski/PMS) konaklayan kaydı talep açabilir — doğrulamayla tutarlı', async () => {
   await env.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
     const { doc: d, setDoc: s } = require('firebase/firestore');
-    await s(d(db, 'guestDirectory', 'guest-legacy'), { tenantId: T, room: '512', name: 'Eski Kayıt', birthYear: 1975 });
-    await s(d(db, 'verifiedGuestSessions', 'guest-6'), { tenantId: T, guestId: 'guest-legacy', room: '512' });
+    await s(d(db, 'guestDirectory', 'guest-legacy'), { tenantId: T, room: '512', name: 'Eski Kayıt', birthDate: '1975-01-01', activeStayId: 'stay-legacy', checkOut: '2099-01-01' });
+    await s(d(db, 'verifiedGuestSessions', 'guest-6'), { tenantId: T, guestId: 'guest-legacy', room: '512', stayId: 'stay-legacy', checkout: '2099-01-01', verifiedBy: 'birthDate', expiresAt: Timestamp.fromMillis(Date.now()+3600000) });
   });
   const db = anonCtx(env, 'guest-6').firestore();
-  await assertSucceeds(addDoc(collection(db, 'guestOrders'), baseOrder({ sessionUid: 'guest-6', room: '512' })));
+  await assertSucceeds(addDoc(collection(db, 'guestOrders'), baseOrder({ sessionUid: 'guest-6', guestId: 'guest-legacy', stayId: 'stay-legacy', room: '512' })));
 });
