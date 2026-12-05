@@ -259,9 +259,14 @@ service cloud.firestore {
         )
       );
     }
+    function hasServiceSchedule(data) {
+      return data.keys().hasAny(['scheduledAtMs', 'preferredDate', 'preferredTime',
+        'scheduleTimeZone', 'reminderDueAtMs', 'reminderSentAt', 'reminderOutcome']);
+    }
     match /guestLogs/{id} {
       allow read:   if readOwnTenant();
-      allow create: if writeOwnTenant();
+      // Legacy manual/QR fallback creation remains available without server-owned scheduling fields.
+      allow create: if writeOwnTenant() && !hasServiceSchedule(request.resource.data);
       allow update: if readOwnTenant() && writeOwnTenant()
         // Schedule and SLA origin are server-owned, even for hotel managers.
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
@@ -269,7 +274,8 @@ service cloud.firestore {
           'reminderDueAtMs', 'reminderSentAt', 'reminderOutcome', 'createdAt'
         ])
         && (isSuperAdmin() || workflowUpdate());
-      allow delete: if readOwnTenant();
+      // Scheduled records must be cancelled through the server workflow, not deleted by clients.
+      allow delete: if readOwnTenant() && !hasServiceSchedule(resource.data);
     }
     // PMS identity and lifecycle are server-owned. Manual records retain
     // their existing permissions; notes on managed guests remain editable.
