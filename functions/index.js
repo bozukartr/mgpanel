@@ -852,9 +852,11 @@ exports.pmsDiscoverMews = onCall({ region: REGION, timeoutSeconds: 120, secrets:
     if (!effective[k]) throw new HttpsError('invalid-argument','Mews token bilgileri gerekli.');
   }
   try {
-    return await require('./pms-mews-discovery').discover(effective,{
+    const result = await require('./pms-mews-discovery').discover(effective,{
       fetch: (url, init) => fetch(url, init), assertSafeUrl: assertSafeOutboundUrl, decrypt:pmsDecrypt
     });
+    const inventory = (await db.collection('crmRooms').doc(tenantId).get()).data()?.rooms;
+    return {...result,hotizyRooms:Array.isArray(inventory)?inventory.filter(r=>typeof r==='string' && r.trim()):[]};
   } catch (_) {
     throw new HttpsError('unavailable','Mews keşfi başarısız. Tokenları, ortamı, otel ve hizmet seçimini kontrol edin.');
   }
