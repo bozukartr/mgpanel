@@ -262,7 +262,13 @@ service cloud.firestore {
     match /guestLogs/{id} {
       allow read:   if readOwnTenant();
       allow create: if writeOwnTenant();
-      allow update: if readOwnTenant() && writeOwnTenant() && (isSuperAdmin() || workflowUpdate());
+      allow update: if readOwnTenant() && writeOwnTenant()
+        // Schedule and SLA origin are server-owned, even for hotel managers.
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'scheduledAtMs', 'preferredDate', 'preferredTime', 'scheduleTimeZone',
+          'reminderDueAtMs', 'reminderSentAt', 'reminderOutcome', 'createdAt'
+        ])
+        && (isSuperAdmin() || workflowUpdate());
       allow delete: if readOwnTenant();
     }
     // PMS identity and lifecycle are server-owned. Manual records retain
