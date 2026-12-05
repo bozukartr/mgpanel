@@ -6,7 +6,7 @@
 'use strict';
 const { test, before, after } = require('node:test');
 const { assertFails, assertSucceeds } = require('@firebase/rules-unit-testing');
-const { doc, getDoc, setDoc } = require('firebase/firestore');
+const { doc, getDoc, setDoc, updateDoc, deleteDoc } = require('firebase/firestore');
 const { rulesEnv, staffCtx, anonCtx } = require('./helpers');
 
 const PID = 'pms-rules-test';
@@ -68,4 +68,41 @@ test('anonim (QR misafir) pmsOAuthCache OKUYAMAZ', async () => {
 test('hiç kimliği doğrulanmamış istek pmsOAuthCache OKUYAMAZ', async () => {
   const db = env.unauthenticatedContext().firestore();
   await assertFails(getDoc(doc(db, 'pmsOAuthCache', 'hotel-a')));
+});
+
+test('PMS config cannot be written directly even by superadmin',async()=>{
+  const db=staffCtx(env,'super-1').firestore();
+  await assertFails(updateDoc(doc(db,'pmsConfig','hotel-a'),{syncEnabled:true}));
+});
+test('PMS locks and status are server only',async()=>{
+  for(const uid of ['super-1','hotel-a-admin','hotel-a-staff']){
+    const db=staffCtx(env,uid).firestore();
+    for(const col of ['pmsSyncLocks','pmsSyncStatus']){
+      await assertFails(getDoc(doc(db,col,'hotel-a')));
+      await assertFails(setDoc(doc(db,col,'hotel-a'),{status:'OK'}));
+    }
+  }
+});
+test('managed guest identity and lifecycle cannot be forged or modified',async()=>{
+  await env.withSecurityRulesDisabled(async ctx=>{
+    const db=ctx.firestore();
+    await setDoc(doc(db,'guestDirectory','mews_test'),{tenantId:'hotel-a',provider:'mews',name:'Guest',status:'in_house',room:'101'});
+    await setDoc(doc(db,'stays','mews_stay'),{tenantId:'hotel-a',provider:'mews',status:'in_house',room:'101'});
+  });
+  const db=staffCtx(env,'hotel-a-admin').firestore();
+  const guest=doc(db,'guestDirectory','mews_test'),stay=doc(db,'stays','mews_stay');
+  await assertSucceeds(getDoc(guest));
+  await assertSucceeds(updateDoc(guest,{notes:'test',lastUpdated:'now'}));
+  await assertFails(updateDoc(guest,{room:'102'}));
+  await assertFails(updateDoc(guest,{birthDate:'1990-01-01'}));
+  await assertFails(updateDoc(guest,{provider:'manual'}));
+  await assertFails(deleteDoc(guest));
+  await assertFails(updateDoc(stay,{status:'checked_out'}));
+  await assertFails(deleteDoc(stay));
+  await assertFails(setDoc(doc(db,'guestDirectory','forged'),{tenantId:'hotel-a',provider:'mews'}));
+  await assertFails(setDoc(doc(db,'stays','mews_forged'),{tenantId:'hotel-a'}));
+  const manual=doc(db,'guestDirectory','manual-test');
+  await assertSucceeds(setDoc(manual,{tenantId:'hotel-a',name:'Manual',room:'101'}));
+  await assertSucceeds(updateDoc(manual,{room:'102'}));
+  await assertSucceeds(deleteDoc(manual));
 });
