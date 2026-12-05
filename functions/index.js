@@ -1881,6 +1881,40 @@ async function notifyConciergeCancel(tenantId, room, guestName, resName, orderId
   } catch (e) { console.error('notifyConciergeCancel failed', e); }
 }
 
+// Resolve note-change recipients inside the same transaction as the edit.
+async function guestNoteRecipients(tx, order, item, linked) {
+  const cfg = await tx.get(db.collection('notifyConfig').doc(order.tenantId));
+  if (cfg.data()?.guestOrderEnabled === false) return [];
+  const staff = await tx.get(db.collection('systemUsers').where('tenantId', '==', order.tenantId));
+  const active = staff.docs.filter(d => d.data().active !== false && d.data().disabled !== true);
+  const owner = String(linked?.acknowledgedBy || '').trim().toLocaleLowerCase('tr-TR');
+  const assigned = linked?.assignedTo || order.assignedTo;
+  const direct = active.filter(d => owner
+    ? String(d.data().username || '').trim().toLocaleLowerCase('tr-TR') === owner
+    : assigned && d.id === assigned);
+  if (direct.length) return direct.slice(0, 1);
+  const dept = linked?.department || item.department || orderBridge.deptByCat(item.category);
+  let targets = active.filter(d => dept && orderBridge.sameDept(d.data().department, dept));
+  if (!targets.length && item.resId) {
+    targets = active.filter(d => /concierge|konsiyerj/.test(String(d.data().department || '').toLocaleLowerCase('tr-TR')));
+  }
+  if (!targets.length) targets = active.filter(d => orderBridge.sameDept(d.data().department, 'Ön Büro') || ['admin','manager'].includes(String(d.data().role || '').toLowerCase()));
+  return targets.slice(0, 200);
+}
+function writeGuestNoteNotifications(tx, recipients, order, orderId, item, revision, note) {
+  for (const recipient of recipients) {
+    const id = 'qr_note_' + crypto.createHash('sha256').update(JSON.stringify([orderId, item.id, revision, recipient.id])).digest('hex');
+    tx.set(db.collection('notifications').doc(id), {
+      tenantId: order.tenantId, toUid: recipient.id, toUsername: recipient.data().username || '',
+      fromUid: 'system', fromUsername: 'QR-Misafir',
+      title: 'Misafir notu güncellendi · Oda ' + String(order.room || ''),
+      body: String(item.name || '').slice(0, 120) + ' — ' + (note || 'Not kaldırıldı.'),
+      recordId: item.logId || orderId, type: item.logId ? 'request' : 'guestOrder',
+      read: false, createdAt: FieldValue.serverTimestamp()
+    });
+  }
+}
+
 exports.updateGuestOrderItem = onCall({ region: REGION }, async (request) => {
   if (!request.auth) throw new HttpsError('unauthenticated', 'Giriş gerekli.');
   const d = request.data || {};
@@ -1906,11 +1940,12 @@ exports.updateGuestOrderItem = onCall({ region: REGION }, async (request) => {
         throw new HttpsError('failed-precondition', 'Bu kalem artık düzenlenemez (personel üstlendi).');
       }
 
-      let logRef = null, logExists = false;
+      let logRef = null, logExists = false, logSnapData = null;
       if (cur.logId) {
         logRef = db.collection('guestLogs').doc(cur.logId);
         const logSnap = await tx.get(logRef);
         logExists = logSnap.exists && linkedBelongs(logSnap.data(), order, orderId);
+        logSnapData = logExists ? logSnap.data() : null;
         if (!canCancelItem(cur, logExists ? logSnap.data() : null)) {
           throw new HttpsError('failed-precondition', 'Bu kalem artık düzenlenemez (personel üstlendi).');
         }
@@ -1927,6 +1962,13 @@ exports.updateGuestOrderItem = onCall({ region: REGION }, async (request) => {
       }
 
       const updated = Object.assign({}, cur, patch);
+      const noteChanged = Object.prototype.hasOwnProperty.call(patch, 'note') &&
+        String(cur.note || '') !== String(updated.note || '');
+      const recipients = noteChanged ? await guestNoteRecipients(tx, order, cur, logSnapData || resSnapData) : [];
+      if (noteChanged) {
+        updated.noteRevision = (Number(cur.noteRevision) || 0) + 1;
+        writeGuestNoteNotifications(tx, recipients, order, orderId, updated, updated.noteRevision, updated.note);
+      }
       items[idx] = updated;
       // order.total gönderim anında dondurulmuş bir toplamdı — qty burada
       // değiştiğinde yeniden hesaplanmazsa misafirin takip ekranındaki
