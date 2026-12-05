@@ -869,6 +869,7 @@ exports.pmsMewsScheduledSync = require('firebase-functions/v2/scheduler').onSche
   region: REGION, schedule: 'every 1 minutes', timeoutSeconds: 540,
   maxInstances: 1, secrets: [PMS_CRED_ENC_KEY]
 }, async () => {
+  if(!MEWS_SYNC_RELEASED)return;
   const snap = await db.collection('pmsConfig').where('syncEnabled','==',true).get();
   const hotels = snap.docs.filter(d=>d.data().provider==='mews'&&d.data().enabled===true);
   const deps = {fetch:(url,init)=>fetch(url,init),assertSafeUrl:assertSafeOutboundUrl,decrypt:pmsDecrypt};
@@ -879,6 +880,47 @@ exports.pmsMewsScheduledSync = require('firebase-functions/v2/scheduler').onSche
     if(Date.now()-started>300000)break;
     await Promise.allSettled(hotels.slice(i,i+3).map(d=>runTenant(db,admin.firestore.FieldValue,d.id,deps)));
   }
+});
+
+// Release gate: keep all automatic guest writes disabled until integration tests pass.
+const MEWS_SYNC_RELEASED = false;
+async function mewsSyncContext(request) {
+  await requireSuperAdmin(request);
+  const tenantId=request.data?.tenantId;
+  if(typeof tenantId!=='string'||!tenantId||tenantId.includes('/'))throw new HttpsError('invalid-argument','Otel gerekli.');
+  const tenant=(await db.collection('tenants').doc(tenantId).get()).data();
+  if(!tenant||tenant.archived||tenant.suspended)throw new HttpsError('failed-precondition','Otel aktif değil.');
+  const cfg=(await db.collection('pmsConfig').doc(tenantId).get()).data();
+  if(!cfg||cfg.provider!=='mews')throw new HttpsError('failed-precondition','Önce Mews ayarlarını kaydedin.');
+  return {tenantId,cfg};
+}
+exports.pmsMewsSyncControl=onCall({region:REGION,timeoutSeconds:180,secrets:[PMS_CRED_ENC_KEY]},async request=>{
+  const {tenantId,cfg}=await mewsSyncContext(request);
+  const mode=request.data?.mode;
+  const ref=db.collection('pmsConfig').doc(tenantId);
+  if(mode==='status'){
+    const last=(await db.collection('pmsSyncStatus').doc(tenantId).get()).data();
+    return {enabled:cfg.syncEnabled===true,released:MEWS_SYNC_RELEASED,last:last?{status:last.status,counts:last.counts,durationMs:last.durationMs,finishedAtMs:last.finishedAt?.toMillis()||null}:null};
+  }
+  if(mode==='disable'){
+    await ref.update({syncEnabled:false});
+    return {enabled:false};
+  }
+  if(!['preview','enable','run'].includes(mode))throw new HttpsError('invalid-argument','Geçersiz işlem.');
+  if(!MEWS_SYNC_RELEASED&&mode!=='preview')throw new HttpsError('failed-precondition','Aktif senkronizasyon henüz kullanıma açılmadı.');
+  if(!(await withinRateLimit('mews_sync_'+request.auth.uid,10)))throw new HttpsError('resource-exhausted','İşlem sınırı aşıldı.');
+  if(cfg.enabled!==true)throw new HttpsError('failed-precondition','Mews bağlantısı etkin değil.');
+  const deps={fetch:(url,init)=>fetch(url,init),assertSafeUrl:assertSafeOutboundUrl,decrypt:pmsDecrypt};
+  if(mode==='run')return require('./pms-mews-sync-runner').runTenant(db,admin.firestore.FieldValue,tenantId,deps);
+  if(mode==='enable')throw new HttpsError('failed-precondition','Etkinleştirme doğrulaması henüz tamamlanmadı.');
+  try{
+    const plan=await require('./pms-mews-sync').previewSync(db,tenantId,cfg,deps);
+    const counts={CHECK_IN:0,UPDATE_STAY:0,CHECK_OUT:0};
+    const issues={};
+    for(const a of plan.actions)counts[a.type]++;
+    for(const i of plan.issues)issues[i.code]=(issues[i.code]||0)+1;
+    return {status:'PREVIEW',counts,issues};
+  }catch(_){throw new HttpsError('unavailable','Ön izleme başarısız. Mews bağlantısını ve oda eşleştirmelerini kontrol edin.');}
 });
 
 const PMS_MAP_FIELDS = ['name', 'room', 'checkIn', 'checkOut', 'vip', 'phone', 'email', 'birthDate'];
@@ -895,6 +937,7 @@ exports.pmsSaveConfig = onCall({ region: REGION, secrets: [PMS_CRED_ENC_KEY] }, 
 
   const out = {
     enabled: !!cfg.enabled,
+    syncEnabled: false,
     presetId: String(cfg.presetId || ''),
     provider: ['generic','mews','mock'].includes(cfg.provider) ? cfg.provider : 'mock',
     authType: cfg.authType === 'oauth2' ? 'oauth2' : 'apikey',
