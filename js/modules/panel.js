@@ -877,9 +877,16 @@ document.addEventListener('DOMContentLoaded', () => {
         return (m && m > 0) ? m : DEFAULT_SLA_MIN;
     }
     // { state:'ok'|'soon'|'breached', remaining (dk; negatif=aşıldı), elapsedMin, sla }
+    function plannedFuture(record, now = Date.now()) {
+        return record.status !== 'Solved' && Number.isFinite(record.scheduledAtMs) && record.scheduledAtMs > now;
+    }
+    function serviceStart(record) {
+        return Number.isFinite(record.scheduledAtMs) && record.scheduledAtMs > 0 ? new Date(record.scheduledAtMs) : tsToDate(record.createdAt);
+    }
     function slaState(record) {
-        const created = tsToDate(record.createdAt);
+        const created = serviceStart(record);
         const sla = slaOf(record);
+        if (plannedFuture(record)) return { state: 'planned', remaining: null, elapsedMin: 0, sla };
         if (!created || (record.status || 'Following') === 'Solved') return { state: 'ok', remaining: null, elapsedMin: 0, sla };
         const elapsed = (Date.now() - created.getTime()) / 60000;
         let state = 'ok';
@@ -995,8 +1002,8 @@ document.addEventListener('DOMContentLoaded', () => {
             d.total++;
             const solved = (r.status === 'Solved');
             if (solved) d.done++; else d.open++;
-            const c = tsToDate(r.createdAt), a = tsToDate(r.acknowledgedAt), f = tsToDate(r.completedAt);
-            if (c && a) d.resp.push((a - c) / 60000);
+            const c = serviceStart(r), a = tsToDate(r.acknowledgedAt), f = tsToDate(r.completedAt);
+            if (c && a) d.resp.push(Math.max(0, (a - c) / 60000));
             if (a && f) d.hand.push((f - a) / 60000);
             if (solved && c && f) { d.slaEval++; if ((f - c) / 60000 <= slaOf(r)) d.slaMet++; }
             const overBreach = solved ? (c && f && (f - c) / 60000 > slaOf(r)) : (slaState(r).state === 'breached');
@@ -1068,6 +1075,7 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('filterInProgress')?.addEventListener('click', () => { activeStatusFilter = 'InProgress'; setActivePill('filterInProgress'); triggerSearch(); });
     document.getElementById('filterSolved').addEventListener('click', () => { activeStatusFilter = 'Solved'; setActivePill('filterSolved'); triggerSearch(); });
     document.getElementById('filterOverdue').addEventListener('click', () => { activeStatusFilter = 'Overdue'; setActivePill('filterOverdue'); triggerSearch(); });
+    document.getElementById('filterPlanned')?.addEventListener('click', () => { activeStatusFilter = 'Planned'; setActivePill('filterPlanned'); triggerSearch(); });
     document.getElementById('filterMine')?.addEventListener('click', () => { activeStatusFilter = 'Mine'; setActivePill('filterMine'); triggerSearch(); });
 
     /* ══════════════════════════════════════════════════════════════════
@@ -1082,7 +1090,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const MOB_MQ = window.matchMedia('(max-width: 768px)');
     const SEG_PILL = {
         all: 'filterTotal', Following: 'filterFollowing', InProgress: 'filterInProgress',
-        Solved: 'filterSolved', Mine: 'filterMine', Overdue: 'filterOverdue'
+        Solved: 'filterSolved', Mine: 'filterMine', Overdue: 'filterOverdue', Planned: 'filterPlanned'
     };
 
     function mobView(v) {
@@ -1117,6 +1125,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
         const mine = parseInt(txt('statMine'), 10) || 0;
         set('mhCountAll', txt('statTotal'));
+        set('mhCountPlanned', txt('statPlanned'));
         set('mhCountMine', mine);
         const od = parseInt(txt('statOverdue'), 10) || 0;
         set('mhCountOverdue', od);
@@ -1146,7 +1155,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     function myQueue() {
         const myDept = localStorage.getItem('hotelDept') || '';
-        const open = records.filter(r => (r.status || 'Following') !== 'Solved');
+        const open = records.filter(r => (r.status || 'Following') !== 'Solved' && !plannedFuture(r));
         const mine = open.filter(isMineRecord).sort(queueSort);
         const waiting = !deptOf(myDept) ? [] : open.filter(r => (r.status || 'Following') === 'Following' && !isMineRecord(r)
             && deptOf(r.department) && sameDept(myDept, r.department) && canTakeRecord(r)).sort(queueSort);
@@ -1226,6 +1235,7 @@ document.addEventListener('DOMContentLoaded', () => {
             card.addEventListener('click', () => {
                 switch (card.dataset.mob) {
                     case 'requests': mobOpenList('all', 'Talepler'); break;
+                    case 'planned': mobOpenList('Planned', 'Planlanan Talepler'); break;
                     case 'mine': mobOpenList('Mine', 'İşlerim'); break;
                     case 'new-request': openNewIssue('request'); break;
                     case 'new-complaint': openNewIssue('complaint'); break;
@@ -1489,7 +1499,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // nokta) olduğundan "ilker" araması bulamıyordu; tr-TR katlaması
         // İ→i, I→ı yapar. Sorgu da aynı katlamadan geçer.
         const lowerText = searchFold(textFilter);
-        let stats = { total: 0, following: 0, inprogress: 0, solved: 0, overdue: 0, mine: 0 };
+        let stats = { total: 0, following: 0, inprogress: 0, solved: 0, overdue: 0, mine: 0, planned: 0 };
 
         const tableTitle = document.getElementById('tableTitle');
         if (tableTitle) {
@@ -1507,15 +1517,16 @@ document.addEventListener('DOMContentLoaded', () => {
             // sayı olarak kaydedilmiş oda gibi alanlarda çökmeyi önler.
             const matchesText = !textFilter || [r.guestName, r.room, r.department, r.staffInitial, r.status, r.status ? statusLabelOf(r.status) : '']
                 .some(field => field != null && field !== '' && searchFold(field).includes(lowerText));
-            const matchesDate = !dateFilter || r.date === dateFilter;
+            const matchesDate = activeStatusFilter === 'Planned' || !dateFilter || r.date === dateFilter || (r.status !== 'Solved' && Number.isFinite(r.scheduledAtMs) && r.preferredDate === dateFilter);
             return matchesText && matchesDate;
         });
 
+        stats.planned = records.filter(plannedFutureRecord => plannedFuture(plannedFutureRecord)).length;
         filtered.forEach(record => {
             stats.total++;
             const status = record.status || 'Following';
             if (status === 'Solved') stats.solved++;
-            else {
+            else if (!plannedFuture(record)) {
                 if (status === 'InProgress') stats.inprogress++;
                 else stats.following++;
                 if (isOverdue(record)) stats.overdue++;
@@ -1524,12 +1535,15 @@ document.addEventListener('DOMContentLoaded', () => {
         });
 
         const finalFiltered = filtered.filter(r => {
+            if (activeStatusFilter === 'Planned') return plannedFuture(r);
             if (!activeStatusFilter) return true;
+            if (plannedFuture(r)) return false;
             if (activeStatusFilter === 'Overdue') return r.status !== 'Solved' && isOverdue(r);
             if (activeStatusFilter === 'Mine') return r.status !== 'Solved' && isMineRecord(r);
             return (r.status || 'Following') === activeStatusFilter;
         });
 
+        if (activeStatusFilter === 'Planned') finalFiltered.sort((a,b) => a.scheduledAtMs - b.scheduledAtMs);
         if (!finalFiltered.length) {
             recordsTableBody.innerHTML = `
                 <tr class="gi-empty-row"><td colspan="7">
@@ -1552,7 +1566,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const lateBadgeStatus = status !== 'Solved' && ss.state === 'breached';
             let lateBadge = '';
             if (status !== 'Solved') {
-                if (ss.state === 'breached') lateBadge = `<span class="late-warning" title="SLA (${ss.sla} dk) aşıldı">${ic('alert')} Gecikti · ${Math.round(-ss.remaining)}dk</span>`;
+                if (ss.state === 'planned') lateBadge = `<span class="sla-soon">${ic('hourglass')} Planlanan: ${esc(record.preferredDate || '')} ${esc(record.preferredTime || '')}</span>`;
+                else if (ss.state === 'breached') lateBadge = `<span class="late-warning" title="SLA (${ss.sla} dk) aşıldı">${ic('alert')} Gecikti · ${Math.round(-ss.remaining)}dk</span>`;
                 else if (ss.state === 'soon') lateBadge = `<span class="sla-soon" title="SLA (${ss.sla} dk) yaklaşıyor">${ic('hourglass')} ${Math.max(0, Math.round(ss.remaining))}dk kaldı</span>`;
             }
             const escBadge = record.escalated === true ? '<span class="esc-badge" title="Yöneticiye eskale edildi">' + ic('siren') + ' Eskale</span>' : '';
@@ -1567,12 +1582,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 : '';
 
             // Duration cell: final total for completed work, live elapsed otherwise.
-            const created = tsToDate(record.createdAt);
+            const created = serviceStart(record);
             const acked = tsToDate(record.acknowledgedAt);
             const done = tsToDate(record.completedAt);
             let durHtml = '<span class="dur-chip dur-none">—</span>';
             if (status === 'Solved') {
-                if (created && done) durHtml = `<span class="dur-chip dur-done" title="Oluşturmadan tamamlanmaya toplam süre">${ic('check')} ${fmtDuration(done - created)}</span>`;
+                if (created && done) durHtml = `<span class="dur-chip dur-done" title="Oluşturmadan tamamlanmaya toplam süre">${ic('check')} ${fmtDuration(Math.max(0, done - created))}</span>`;
+            } else if (plannedFuture(record)) {
+                durHtml = `<span class="dur-chip dur-wait">${ic('hourglass')} ${esc(record.preferredDate || '')} ${esc(record.preferredTime || '')}</span>`;
             } else if (status === 'InProgress' && acked) {
                 durHtml = `<span class="dur-chip dur-active" title="İş üstlenileli geçen süre">${ic('timer')} ${fmtDuration(now - acked)}</span>`;
             } else if (created) {
@@ -1640,6 +1657,7 @@ document.addEventListener('DOMContentLoaded', () => {
         syncBulkBar(new Set(finalFiltered.map(r => r.id)));
 
         // Update Stats Dashboard UI
+        if (document.getElementById('statPlanned')) document.getElementById('statPlanned').textContent = stats.planned;
         if (document.getElementById('statTotal')) document.getElementById('statTotal').textContent = stats.total;
         if (document.getElementById('statFollowing')) document.getElementById('statFollowing').textContent = stats.following;
         if (document.getElementById('statInProgress')) document.getElementById('statInProgress').textContent = stats.inprogress;
