@@ -1659,6 +1659,28 @@ async function verifiedStay(tx, uid, tenant) {
   return { session, guest };
 }
 
+// Ordinary service appointments use the same Istanbul calendar as CRM stays.
+function resolveServiceSchedule(item, now, checkout) {
+  const time = String(item.preferredTime || '');
+  const explicit = String(item.preferredDate || '');
+  if (!time && !explicit) return {};
+  const fail = () => { throw new HttpsError('invalid-argument', 'Planlanan hizmet tarihi veya saati geçersiz.'); };
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) fail();
+  // Concierge has its own date/time fields; do not reinterpret them.
+  if (item.transferDate && !explicit) return {};
+  const today = new Date(now + 3 * 3600000).toISOString().slice(0, 10);
+  let day = explicit || today;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) fail();
+  let ms = Date.parse(day + 'T' + time + ':00+03:00');
+  if (!Number.isFinite(ms) || new Date(ms + 3 * 3600000).toISOString().slice(0, 10) !== day) fail();
+  if (!explicit && ms <= now) {
+    ms += 86400000;
+    day = new Date(ms + 3 * 3600000).toISOString().slice(0, 10);
+  }
+  if (ms <= now || (checkout && day > checkout)) fail();
+  return { preferredDate: day, scheduledAtMs: ms, scheduleTimeZone: 'Europe/Istanbul' };
+}
+
 // Validate the complete basket against the live catalog in one transaction.
 // Firestore rules cannot iterate over 20 items and their modifiers within
 // the expression budget. Only legacy single-item writes use the direct path.
@@ -1683,6 +1705,7 @@ exports.createGuestRequest = onCall({ region: REGION }, async request => {
     }
     const access = await tx.get(db.collection('roomAccess').doc(tenant + '__' + session.room));
     if (access.data()?.open === false) throw new HttpsError('failed-precondition', 'Oda kapalı.');
+    const scheduleNow = Date.now();
     const lines = [];
     for (const item of items) {
       const id = item?.catalogId;
@@ -1715,6 +1738,7 @@ exports.createGuestRequest = onCall({ region: REGION }, async request => {
         id: 'i' + lines.length + '_' + ref.id, catalogId: id, name: clip(product.name, 120),
         category, department, icon: clip(product.icon || '🛎️', 8), status: 'pending',
         price, qty: item.qty, maxQty, option, modifiers, note: clip(item.note, 160),
+        ...resolveServiceSchedule(item, scheduleNow, guest.checkOut),
         preferredTime: clip(item.preferredTime, 10), transferFrom: clip(item.transferFrom, 80),
         transferTo: clip(item.transferTo, 80), transferDate: clip(item.transferDate, 10),
         transferTime: clip(item.transferTime, 5),
