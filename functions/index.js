@@ -1509,6 +1509,20 @@ function matchesSurname(guest, surname) {
   return name === surname || name.endsWith(' ' + surname);
 }
 
+// Complete missing Mews identity only after in-person verification by hotel admin.
+exports.pmsCompleteMewsIdentity = onCall({region:REGION},async request=>{
+  if(!request.auth)throw new HttpsError('unauthenticated','Giriş gerekli.');
+  const uid=request.auth.uid;
+  if(!(await withinRateLimit('mews_identity_'+uid,20)))throw new HttpsError('resource-exhausted','İşlem sınırı aşıldı.');
+  try{
+    return await require('./pms-mews-identity').completeIdentity(db,admin.firestore.FieldValue,uid,request.data);
+  }catch(e){
+    const messages={'invalid-argument':'Kimlik bilgilerini ve doğrulama onayını kontrol edin.','permission-denied':'Bu işlem için otel yöneticisi yetkisi gerekli.','failed-precondition':'Konaklama veya mevcut kimlik bilgileri değişmiş. Kaydı yenileyin.'};
+    if(Object.hasOwn(messages,e?.code))throw new HttpsError(e.code,messages[e.code]);
+    throw new HttpsError('internal','Kimlik bilgisi kaydedilemedi.');
+  }
+});
+
 exports.verifyGuestIdentity = onCall({ region: REGION }, async (request) => {
   if (!request.auth) throw new HttpsError('unauthenticated', 'Giriş gerekli.');
   const d = request.data || {};
