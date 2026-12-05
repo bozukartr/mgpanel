@@ -211,20 +211,33 @@ service cloud.firestore {
       allow update: if readOwnTenant() && writeOwnTenant();
       allow delete: if readOwnTenant();
     }
+    // PMS identity and lifecycle are server-owned. Manual records retain
+    // their existing permissions; notes on managed guests remain editable.
+    function pmsManaged(data, id) {
+      return id.matches('mews_.*') || data.get('provider', '') == 'mews';
+    }
+    function pmsIdentityUnchanged() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        'provider', 'enterpriseId', 'serviceId', 'customerId', 'reservationId', 'resourceId'
+      ]);
+    }
     match /guestDirectory/{id} {
-      allow read:   if readOwnTenant();
-      allow create: if writeOwnTenant();
-      allow update: if readOwnTenant() && writeOwnTenant();
-      allow delete: if readOwnTenant();
+      allow read: if readOwnTenant();
+      allow create: if writeOwnTenant() && !pmsManaged(request.resource.data, id);
+      allow update: if readOwnTenant() && writeOwnTenant() && pmsIdentityUnchanged() &&
+        (!pmsManaged(resource.data, id) ||
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['notes', 'lastUpdated']));
+      allow delete: if readOwnTenant() && !pmsManaged(resource.data, id);
     }
     // Konaklamalar: kimlik modeli — guestId kişiyi, stays dokümanı tek bir
     // konaklamayı tanımlar (bkz. js/core/guest-directory.js). guestDirectory
     // ile aynı erişim şekli: otelin personeli okur/yönetir.
     match /stays/{id} {
-      allow read:   if readOwnTenant();
-      allow create: if writeOwnTenant();
-      allow update: if readOwnTenant() && writeOwnTenant();
-      allow delete: if readOwnTenant();
+      allow read: if readOwnTenant();
+      allow create: if writeOwnTenant() && !pmsManaged(request.resource.data, id);
+      allow update: if readOwnTenant() && writeOwnTenant() && pmsIdentityUnchanged() &&
+        !pmsManaged(resource.data, id);
+      allow delete: if readOwnTenant() && !pmsManaged(resource.data, id);
     }
     // Kimlik migrasyonu inceleme kuyruğu: backfillGuestIdentity fonksiyonu
     // (Admin SDK) belirsiz/eşleşmeyen eski kayıtları buraya yazar — otomatik
@@ -521,7 +534,14 @@ service cloud.firestore {
     //     staff never touch it. The pmsLookup Cloud Function reads it with the
     //     Admin SDK (bypasses rules) to proxy guest lookups. ---
     match /pmsConfig/{tid} {
-      allow read, write: if isSuperAdmin();
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+    match /pmsSyncLocks/{tid} {
+      allow read, write: if false;
+    }
+    match /pmsSyncStatus/{tid} {
+      allow read, write: if false;
     }
 
     // --- OAuth2 access token cache for the PMS adapter (short-lived bearer
