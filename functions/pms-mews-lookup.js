@@ -63,7 +63,7 @@ async function cachedStays(cfg,deps,opts,loader=loadStays){
 async function lookup(cfg,q,deps,opts={}) {
   const {stays,issues}=await cachedStays(cfg,deps,opts);
   const needle=q.toLocaleLowerCase('tr-TR');
-  const results=stays.flatMap(s=>s.guests.map(g=>({...g,reservationId:s.reservationId,resourceId:s.resourceId,vip:false}))).filter(g=>g.name.toLocaleLowerCase('tr-TR').includes(needle)||g.room.toLocaleLowerCase('tr-TR')===needle).slice(0,12);
+  const results=stays.flatMap(s=>s.guests.map(g=>({customerId:g.customerId,name:g.name,room:g.room,checkIn:g.checkIn,checkOut:g.checkOut,reservationId:s.reservationId,resourceId:s.resourceId,vip:false}))).filter(g=>g.name.toLocaleLowerCase('tr-TR').includes(needle)||g.room.toLocaleLowerCase('tr-TR')===needle).slice(0,12);
   return {enabled:true,source:'mews',results,...(opts.diagnose?{diag:{status:200,rawCount:stays.length,kept:results.length,issueCount:issues.length,resultsPathFound:true}}:{})};
 }
 module.exports={loadStays,lookup,cachedStays};
