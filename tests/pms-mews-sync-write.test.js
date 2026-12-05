@@ -90,3 +90,55 @@ test('archived or deleted tenant cannot receive managed records',async()=>{
  assert.equal(await apply('CHECK_IN',r),'TENANT_DISABLED');
  assert.equal((await guest(r).get()).exists,false);
 });
+
+const {runTenant}=require('../functions/pms-mews-sync-runner');
+const response=data=>new Response(JSON.stringify(data));
+const remote=fetch=>({fetch,decrypt:x=>x,assertSafeUrl:async()=>{}});
+async function prepareRunner(){
+ const r=row();
+ assert.equal(await apply('CHECK_IN',r),'CHECKED_IN');
+ await db.collection('pmsSyncLocks').doc('hotel-a').delete();
+ return r;
+}
+test('API outage preserves existing CRM records and releases lock',async()=>{
+ const r=await prepareRunner();
+ const oldGuest=(await guest(r).get()).data(),oldStay=(await stay(r).get()).data();
+ const result=await runTenant(db,fv,'hotel-a',remote(async()=>new Response('unavailable',{status:503})));
+ assert.equal(result.status,'FAILED');
+ assert.deepEqual((await guest(r).get()).data(),oldGuest);
+ assert.deepEqual((await stay(r).get()).data(),oldStay);
+ assert.equal((await db.collection('pmsSyncLocks').doc('hotel-a').get()).exists,false);
+ assert.equal((await db.collection('pmsSyncStatus').doc('hotel-a').get()).data().status,'FAILED');
+});
+test('failed departure confirmation prevents even otherwise valid check-ins',async()=>{
+ const r=await prepareRunner();
+ const deps=remote(async(url,opts)=>{
+  const body=JSON.parse(opts.body);
+  if(url.endsWith('/configuration/get'))return response({Enterprise:{Id:'e',TimeZoneIdentifier:'Europe/Istanbul'}});
+  if(url.endsWith('/reservations/getAll/2023-06-06')){
+   if(body.ReservationIds)return new Response('unavailable',{status:503});
+   return response({Reservations:[{Id:'res2',ServiceId:'s',State:'Started',AccountType:'Customer',AccountId:'c2',AssignedResourceId:'r2',StartUtc:'2026-12-01T10:00:00Z',EndUtc:'2026-12-09T10:00:00Z'}]});
+  }
+  if(url.endsWith('/resources/getAll'))return response({Resources:[{Id:'r2',IsActive:true}]});
+  if(url.endsWith('/companionships/getAll'))return response({Companionships:[]});
+  if(url.endsWith('/customers/getAll'))return response({Customers:[{Id:'c2',FirstName:'New',LastName:'Guest',BirthDate:'1990-01-01'}]});
+  throw Error('Unexpected endpoint');
+ });
+ assert.equal((await runTenant(db,fv,'hotel-a',deps)).status,'FAILED');
+ assert.equal((await db.collection('guestDirectory').get()).size,1);
+ assert.equal((await stay(r).get()).data().status,'in_house');
+ assert.equal((await db.collection('pmsSyncLocks').doc('hotel-a').get()).exists,false);
+});
+test('another runner cannot acquire a live tenant lease',async()=>{
+ let calls=0;
+ const result=await runTenant(db,fv,'hotel-a',remote(async()=>{calls++;throw Error('unexpected');}));
+ assert.equal(result.status,'BUSY');assert.equal(calls,0);
+ assert.equal((await db.collection('pmsSyncLocks').doc('hotel-a').get()).data().owner,'lease-a');
+});
+test('disabled tenant records DISABLED rather than OK',async()=>{
+ await db.collection('pmsSyncLocks').doc('hotel-a').delete();
+ await db.collection('tenants').doc('hotel-a').update({suspended:true});
+ const result=await runTenant(db,fv,'hotel-a',remote(async()=>{throw Error('unexpected');}));
+ assert.equal(result.status,'DISABLED');
+ assert.equal((await db.collection('pmsSyncStatus').doc('hotel-a').get()).data().status,'DISABLED');
+});
