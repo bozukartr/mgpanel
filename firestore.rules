@@ -830,9 +830,15 @@ service cloud.firestore {
       allow update: if isStaff()
             && resource.data.get('tenantId', 'NO_TENANT_DOC') == callerTenant()
             && request.resource.data.get('tenantId', 'NO_TENANT_DOC') == resource.data.get('tenantId', 'NO_TENANT_DOC')
-            && request.resource.data.get('sessionUid', '') == resource.data.get('sessionUid', '');
+            && request.resource.data.get('sessionUid', '') == resource.data.get('sessionUid', '')
+            // Identity, pricing, origin and server metadata cannot be rewritten by staff clients.
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'items', 'status', 'statusLog', 'updatedAt', 'assignedTo', 'assignedToName',
+              'cancelReason', 'cancelledBy', 'cancelledAt'
+            ]);
 
-      allow delete: if isStaff() && resource.data.get('tenantId', 'NO_TENANT_DOC') == callerTenant();
+      // Preserve order history and linked operational records; cancellation is a workflow, not deletion.
+      allow delete: if false;
     }
 
     // --- Per-room access state. Mirrored from the hotel's live occupancy by
