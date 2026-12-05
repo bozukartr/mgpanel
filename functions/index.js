@@ -3104,3 +3104,71 @@ exports.stressTestRun = onCall({ region: REGION, timeoutSeconds: 540, memory: '1
     cleanup: cleaned
   };
 });
+
+
+/**
+ * Staff-only QR item transition. The client supplies intent, never an item
+ * replacement. Both linked records are read and updated in one transaction.
+ * Initially opt-in: existing clients are migrated before rules are tightened.
+ */
+exports.staffAdvanceGuestOrderItem = onCall({ region: REGION }, async request => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'Giriş gerekli.');
+  const { orderId, itemId, expectedStatus } = request.data || {};
+  if (typeof orderId !== 'string' || !orderId || orderId.length > 128 || orderId.includes('/') ||
+      typeof itemId !== 'string' || !itemId || itemId.length > 128 ||
+      !['pending', 'confirmed', 'in_progress'].includes(expectedStatus)) {
+    throw new HttpsError('invalid-argument', 'Geçersiz talep.');
+  }
+  const uid = request.auth.uid;
+  const deptKey = value => {
+    const d = String(value || '').trim().toLocaleLowerCase('tr-TR').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ı/g, 'i');
+    if (['kat hizmetleri','housekeeping'].includes(d)) return 'housekeeping';
+    if (['on buro','front desk','front office','resepsiyon'].includes(d)) return 'front';
+    if (['teknik','engineering','teknik servis'].includes(d)) return 'engineering';
+    if (['yiyecek & icecek','food & beverage','mutfak'].includes(d)) return 'fnb';
+    return d;
+  };
+  return db.runTransaction(async tx => {
+    const staff = (await tx.get(db.collection('systemUsers').doc(uid))).data();
+    if (!staff || !staff.tenantId || !staff.username || staff.active === false || staff.disabled === true ||
+        !['staff','manager','admin'].includes(String(staff.role || '').toLowerCase())) {
+      throw new HttpsError('permission-denied', 'Personel yetkisi gerekli.');
+    }
+    const elevated = ['manager','admin'].includes(String(staff.role).toLowerCase());
+    const ref = db.collection('guestOrders').doc(orderId);
+    const order = (await tx.get(ref)).data();
+    if (!order || order.tenantId !== staff.tenantId) throw new HttpsError('permission-denied', 'Talep erişilemez.');
+    const items = Array.isArray(order.items) ? order.items : [];
+    const matches = items.filter(it => it && it.id === itemId);
+    if (matches.length !== 1 || order.status === 'cancelled') throw new HttpsError('failed-precondition', 'Talep geçersiz.');
+    const it = matches[0];
+    if (it.resId || !it.logId || typeof it.logId !== 'string' || it.logId.includes('/')) throw new HttpsError('failed-precondition', 'Bağlı kayıt gerekli.');
+    const logRef = db.collection('guestLogs').doc(it.logId);
+    const log = (await tx.get(logRef)).data();
+    if (!linkedBelongs(log, order, orderId) || log.itemId !== itemId || log.source !== 'guest-order')
+      throw new HttpsError('failed-precondition', 'Bağlı kayıt eşleşmiyor.');
+    if (!elevated && (!deptKey(staff.department) || deptKey(staff.department) !== deptKey(log.department) ||
+        deptKey(staff.department) !== deptKey(it.department) ||
+        (log.acknowledgedBy && log.acknowledgedBy !== staff.username)))
+      throw new HttpsError('permission-denied', 'Departman veya iş sahibi uyuşmuyor.');
+    const current = it.status || 'pending';
+    if (current !== expectedStatus) throw new HttpsError('aborted', 'Talep durumu değişti.');
+    if ((current === 'in_progress' && log.status !== 'InProgress') ||
+        (current !== 'in_progress' && log.status !== 'Following'))
+      throw new HttpsError('failed-precondition', 'Bağlı kayıt durumu uyuşmuyor.');
+    const next = {pending:'confirmed', confirmed:'in_progress', in_progress:'completed'}[current];
+    const changed = items.map(x => x.id === itemId ? {...x, status:next} : x);
+    const status = changed.every(x => x.status === 'cancelled') ? 'cancelled' :
+      changed.every(x => ['completed','cancelled'].includes(x.status)) ? 'completed' :
+      changed.some(x => ['in_progress','completed'].includes(x.status)) ? 'in_progress' :
+      changed.some(x => x.status === 'confirmed') ? 'confirmed' : 'pending';
+    const update = next === 'confirmed' ? {status:'Following'} :
+      next === 'in_progress' ? {status:'InProgress', acknowledgedBy:staff.username,
+        acknowledgedDept:staff.department || '', acknowledgedAt:FieldValue.serverTimestamp()} :
+      {status:'Solved', completedBy:staff.username, completedAt:FieldValue.serverTimestamp()};
+    tx.update(logRef, update);
+    tx.update(ref, {items:changed, status, updatedAt:FieldValue.serverTimestamp(),
+      statusLog:[...(Array.isArray(order.statusLog) ? order.statusLog : []), {status, at:Date.now(), by:staff.username}]});
+    return {status, itemStatus:next};
+  });
+});
