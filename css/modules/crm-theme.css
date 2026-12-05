@@ -404,3 +404,33 @@ html.theme-dark .room-workspace {
     .room-stat { padding: 10px 7px; }
     .room-stat > span:first-child { width: 27px; height: 30px; }
 }
+
+/* Missing Mews QR identity: native modal, theme tokens, scroll on small screens. */
+#mewsIdentityDialog {
+    box-sizing: border-box; width: min(490px,94vw); max-height: 90vh; max-height: 90dvh;
+    margin: auto; padding: clamp(16px,4vw,24px); overflow-y: auto;
+    border: 1px solid var(--border); border-radius: 18px;
+    background: var(--surface); color: var(--text-main);
+}
+#mewsIdentityDialog::backdrop { background: rgb(15 23 42 / .55); }
+#mewsIdentityDialog form { display: grid; gap: 12px; }
+#mewsIdentityDialog h2 { margin: 0; font-size: 21px; }
+#mewsIdentityDialog p { margin: 0; color: var(--text-muted); font-size: 14px; line-height: 1.5; }
+#mewsIdentityDialog #mewsIdentityGuest { font-weight: 600; color: var(--text-main); }
+#mewsIdentityDialog label { font-size: 14px; font-weight: 600; }
+#mewsIdentityDialog input:not([type="checkbox"]) {
+    box-sizing: border-box; width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px;
+    border: 1px solid var(--border); border-radius: 10px;
+    background: var(--bg); color: var(--text-main); font: inherit; font-size: 16px;
+}
+#mewsIdentityDialog input:disabled { opacity: .65; cursor: not-allowed; }
+#mewsIdentityDialog label:has(input[type="checkbox"]) { display: flex; align-items: flex-start; gap: 10px; line-height: 1.5; }
+#mewsIdentityDialog input[type="checkbox"] { flex: none; width: 18px; height: 18px; accent-color: var(--primary); margin: 2px 0 0; }
+#mewsIdentityDialog :focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+#mewsIdentityDialog .board-actions { justify-content: flex-end; flex-wrap: wrap; }
+#mewsIdentityDialog button { cursor: pointer; font-family: inherit; min-height: 44px; }
+#mewsIdentityDialog button:disabled { opacity: .6; cursor: wait; }
+#mewsIdentityError { color: var(--text-main); font-size: 14px; overflow-wrap: anywhere; }
+#mewsIdentityError:empty { display: none; }
+html.theme-dark #mewsIdentityDialog { color-scheme: dark; }
+html.theme-dark #mewsIdentityDialog::backdrop { background: rgb(0 0 0 / .65); }
