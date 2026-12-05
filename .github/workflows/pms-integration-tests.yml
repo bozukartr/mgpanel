@@ -1,0 +1,28 @@
+name: PMS integration regression
+on:
+  push:
+    branches: [feature/pms-integration]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pms-tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GCLOUD_PROJECT: demo-hotizy-tests
+      GOOGLE_CLOUD_PROJECT: demo-hotizy-tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Run isolated Firestore emulator regression suite
+        run: bash tests/run.sh
