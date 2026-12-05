@@ -1,0 +1,68 @@
+'use strict';
+
+// Read-only Mews Connector transport. No arbitrary hosts or endpoints.
+const BASES = new Set([
+  'https://api.mews-demo.com/api/connector/v1',
+  'https://api.mews.com/api/connector/v1'
+]);
+const ENDPOINTS = new Set(['configuration/get','resources/getAll',
+  'reservations/getAll/2023-06-06','companionships/getAll','customers/getAll','services/getAll']);
+
+function createMewsClient(cfg, deps) {
+  const base = String(cfg.baseUrl || '').replace(/\/+$/, '');
+  if (!BASES.has(base)) throw new Error('Unsupported Mews base URL');
+  const ClientToken = deps.decrypt(cfg.clientToken);
+  const AccessToken = deps.decrypt(cfg.accessToken);
+  if (!ClientToken || !AccessToken) throw new Error('Missing Mews credentials');
+  async function request(endpoint, payload = {}) {
+    if (!ENDPOINTS.has(endpoint)) throw new Error('Unsupported Mews endpoint');
+    const url = base + '/' + endpoint;
+    await deps.assertSafeUrl(url, 'Mews');
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), deps.timeoutMs || 7000);
+    try {
+      const response = await deps.fetch(url, {
+        method: 'POST', redirect: 'manual', signal: ctrl.signal,
+        headers: {'Content-Type':'application/json', Accept:'application/json'},
+        body: JSON.stringify({...payload, ClientToken, AccessToken, Client:'Hotizy 1.0.0'})
+      });
+      if (!response.ok) throw new Error('Mews HTTP ' + response.status);
+      const reader = response.body.getReader();
+      const chunks = [];
+      let size = 0;
+      try {
+        while (true) {
+          const {done,value} = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > 2 * 1024 * 1024) throw new Error('Mews response too large');
+          chunks.push(Buffer.from(value));
+        }
+      } finally { await reader.cancel().catch(() => {}); }
+      return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch (e) {
+      // Never propagate upstream response bodies or credentials.
+      if (e.name === 'AbortError') throw new Error('Mews request timed out');
+      if (/^Mews (HTTP \d+|response too large)$/.test(e.message)) throw e;
+      throw new Error('Mews request failed');
+    } finally { clearTimeout(timer); }
+  }
+  async function all(endpoint, key, payload = {}, maxPages = 20) {
+    const rows = [], seen = new Set();
+    let cursor;
+    for (let i = 0; i < maxPages; i++) {
+      const data = await request(endpoint, {...payload, Limitation: {
+        Count: 100, ...(cursor ? {Cursor:cursor} : {})
+      }});
+      if (!Array.isArray(data[key])) throw new Error('Invalid Mews collection');
+      rows.push(...data[key]);
+      if (data.Cursor == null || data.Cursor === '') return rows;
+      if (typeof data.Cursor !== 'string' || seen.has(data.Cursor)) throw new Error('Invalid Mews cursor');
+      cursor = data.Cursor;
+      seen.add(cursor);
+    }
+    throw new Error('Mews pagination limit exceeded');
+  }
+  return {request, all};
+}
+module.exports = {createMewsClient};
