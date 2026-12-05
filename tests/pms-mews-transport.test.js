@@ -46,3 +46,30 @@ test('credentials cannot be overridden by payload and redirects are not followed
  });
  await assert.rejects(c.request('configuration/get',{ClientToken:'wrong',AccessToken:'wrong'}),{message:'Mews HTTP 302'});
 });
+
+test('429 cooldown applies across clients sharing a token, but not other tokens',async()=>{
+ let calls=0;
+ const make=token=>createMewsClient({...cfg,accessToken:token},{decrypt:x=>x,assertSafeUrl:async()=>{},fetch:async()=>{calls++;return calls===1?new Response(null,{status:429,headers:{'Retry-After':'60'}}):json({ok:true});}});
+ await assert.rejects(make('rate-limit-shared').request('configuration/get'),/HTTP 429/);
+ await assert.rejects(make('rate-limit-shared').request('services/getAll'),/HTTP 429/);
+ assert.equal(calls,1);
+ assert.deepEqual(await make('rate-limit-independent').request('configuration/get'),{ok:true});
+ assert.equal(calls,2);
+});
+test('Retry-After seconds, HTTP date and missing header use expected cooldown',async t=>{
+ t.mock.method(Date,'now',()=>clock);
+ let clock=Date.parse('2026-12-05T00:00:00Z');
+ const start=clock;
+ for(const [label,header,delay] of [['seconds','5',5000],['date',new Date(start+12000).toUTCString(),12000],['missing',null,30000]]){
+  clock=start;
+  let calls=0;
+  const c=createMewsClient({...cfg,accessToken:'rate-limit-'+label},{decrypt:x=>x,assertSafeUrl:async()=>{},fetch:async()=>++calls===1?new Response(null,{status:429,headers:header===null?{}:{'Retry-After':header}}):json({ok:true})});
+  await assert.rejects(c.request('configuration/get'),/HTTP 429/);
+  clock=start+delay-1;
+  await assert.rejects(c.request('configuration/get'),/HTTP 429/);
+  assert.equal(calls,1);
+  clock=start+delay;
+  assert.deepEqual(await c.request('configuration/get'),{ok:true});
+  assert.equal(calls,2);
+ }
+});
