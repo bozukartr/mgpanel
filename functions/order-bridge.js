@@ -287,7 +287,7 @@ function buildOrderLogDocs(order, orderId, extra) {
       department: String((it && it.department) || '').trim() || deptByCat(it && it.category),
       topic: '',
       complaint: itemComplaintText(it),
-      ...(it.scheduledAtMs ? { scheduledAtMs: it.scheduledAtMs, preferredDate: it.preferredDate, preferredTime: it.preferredTime, scheduleTimeZone: it.scheduleTimeZone } : {}),
+      ...(it.scheduledAtMs ? { scheduledAtMs: it.scheduledAtMs, reminderDueAtMs: it.scheduledAtMs - 15 * 60000, preferredDate: it.preferredDate, preferredTime: it.preferredTime, scheduleTimeZone: it.scheduleTimeZone } : {}),
       solution: '',
       staffInitial: 'QR-Misafir',
       tenantId: order.tenantId,
