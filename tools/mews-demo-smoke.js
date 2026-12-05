@@ -35,7 +35,11 @@ async function main(){
  const counts={};for(const x of [...snapshot.issues,...plan.issues])counts[x.code]=(counts[x.code]||0)+1;
  console.log(JSON.stringify({step:'preview',rooms:found.rooms.length,stays:snapshot.stays.length,guests:snapshot.stays.reduce((n,s)=>n+s.guests.length,0),multiGuestStays:snapshot.stays.filter(s=>s.guests.length>1).length,plannedCheckIns:plan.actions.filter(a=>a.type==='CHECK_IN').length,issues:counts}));
  if(!snapshot.stays.length||!plan.actions.length)throw Error('No usable active reservation; smoke coverage incomplete');
- console.log('PASS: demo discovery, mapping and read-only plan; no database writes');
+ if(process.env.MEWS_EMULATOR_IMPORT==='1'){
+  stage='isolated-emulator-import';
+  await require('./mews-demo-emulator-import').verifyDemoImport({cfg:{...scoped,roomMap},tenantId:'demo-smoke-only',snapshot,plan});
+  console.log('PASS: real demo data imported into isolated local emulator; no production writes');
+ }else console.log('PASS: demo discovery, mapping and read-only plan; no database writes');
 }
 main().catch(err=>{
  const message=String(err?.message||'');
