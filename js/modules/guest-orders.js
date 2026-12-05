@@ -563,25 +563,25 @@
     }
 
     // Advance a single item by one step.
-    function advanceItem(orderId, itemId) {
-        if (!findOrder(orderId)) return;
-        let blocked = null;
-        commit(orderId, (freshOrder) => {
-            // İptal edilmiş sipariş terminaldir — ilerletme siparişi yeniden açmamalı.
-            if (freshOrder.status === 'cancelled') return null;
-            const items = (freshOrder.items || []).map(it => {
-                if (it.id !== itemId || it.status === 'cancelled') return it;
-                // Departman kuralı yazımdan hemen önce TAZE veriyle tekrar
-                // doğrulanır (buton devre dışıydı ama sipariş bu arada başka
-                // bir departmana atanmış olabilir).
-                if (!canActOnItem(it)) { blocked = itemBlockReason(it); return it; }
-                const idx = FLOW.indexOf(it.status);
-                if (idx < 0 || idx >= FLOW.length - 1) return it;
-                return Object.assign({}, it, { status: FLOW[idx + 1] });
+    const advancingItems = new Set();
+    async function advanceItem(orderId, itemId) {
+        const order = findOrder(orderId);
+        const item = order && (order.items || []).find(it => it.id === itemId);
+        if (!item || item.resId || order.status === 'cancelled' || !FLOW.slice(0, -1).includes(item.status)) return;
+        if (!canActOnItem(item)) { warn(itemBlockReason(item)); return; }
+        const key = JSON.stringify([orderId, itemId]);
+        if (advancingItems.has(key)) return;
+        advancingItems.add(key);
+        try {
+            await firebase.app().functions('us-central1').httpsCallable('staffAdvanceGuestOrderItem')({
+                orderId, itemId, expectedStatus: item.status
             });
-            if (blocked) return null;
-            return { items };
-        }, () => { if (blocked) warn(blocked); });
+        } catch (err) {
+            console.error('staff item advance failed', err);
+            warn(err.message || 'İşlem kaydedilemedi.');
+        } finally {
+            advancingItems.delete(key);
+        }
     }
 
     // Persist new item statuses: writes/updates a guestLog per item so each lands
