@@ -102,6 +102,23 @@
             <div class="board-actions"><button type="button" id="cancelRooms" class="room-button">Vazgeç</button><button id="saveRooms" class="room-button primary">Odaları kaydet</button></div>
         </form>
     </dialog>
+    <dialog id="mewsIdentityDialog" aria-labelledby="mewsIdentityTitle">
+        <form id="mewsIdentityForm" autocomplete="off">
+            <h2 id="mewsIdentityTitle">Kimlik bilgilerini tamamla</h2>
+            <p id="mewsIdentityGuest"></p>
+            <p>QR girişi için yalnızca eksik bilgileri tamamlayın. Mevcut bilgiler Mews üzerinden yönetilir.</p>
+            <label for="mewsIdentitySurname">Soyadı</label>
+            <input id="mewsIdentitySurname" maxlength="60">
+            <label for="mewsIdentityBirth">Doğum tarihi</label>
+            <input id="mewsIdentityBirth" type="date" min="1900-01-01">
+            <label><input id="mewsIdentityConfirmed" type="checkbox" required> Misafirin kimlik belgesini kontrol ettim.</label>
+            <output id="mewsIdentityError" role="alert"></output>
+            <div class="board-actions">
+                <button type="button" id="mewsIdentityCancel" class="room-button">Vazgeç</button>
+                <button id="mewsIdentitySave" class="room-button primary">Kaydet</button>
+            </div>
+        </form>
+    </dialog>
     <datalist id="roomOptions"></datalist>
 
     <div id="addGuestModal" class="modal-backdrop" style="display:none" role="dialog" aria-modal="true" aria-labelledby="agTitle">
@@ -201,7 +218,7 @@
     <script src="js/core/pwa.js"></script>
     <script src="js/modules/pms.js?v=20261204b"></script>
     <script src="js/modules/crm-rooms.js?v=20261204d"></script>
-    <script src="js/modules/crm.js?v=20261205a"></script>
+    <script src="js/modules/crm.js?v=20261205b"></script>
     <script src="js/modules/room-access.js"></script>
     <script src="js/utils/modal-guard.js"></script>
 
