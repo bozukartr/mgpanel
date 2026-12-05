@@ -1,0 +1,26 @@
+name: Mews public demo smoke
+on:
+  push:
+    branches: [feature/pms-integration]
+    paths:
+      - '.github/workflows/mews-demo-smoke.yml'
+      - 'tools/mews-demo-smoke.js'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Read-only demo API smoke
+        env:
+          # Public shared Gross Pricing sandbox credentials published by Mews:
+          # https://docs.mews.com/connector-api/guidelines/environments
+          MEWS_CLIENT_TOKEN: E0D439EE522F44368DC78E1BFB03710C-D24FB11DBE31D4621C4817E028D9E1D
+          MEWS_ACCESS_TOKEN: C66EF7B239D24632943D115EDE9CB810-EA00F8FD8294692C940F6B5A8F9453D
+        run: node tools/mews-demo-smoke.js
