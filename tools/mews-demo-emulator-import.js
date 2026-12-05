@@ -10,7 +10,8 @@ async function verifyDemoImport({cfg,tenantId,snapshot,plan}){
  if(cfg.baseUrl!=='https://api.mews-demo.com/api/connector/v1'||tenantId!=='demo-smoke-only')throw Error('Demo scope guard');
  const admin=require('firebase-admin');
  const projectId='demo-mews-import-'+randomUUID().slice(0,8);
- const app=admin.initializeApp({projectId},projectId),db=app.firestore(),fv=admin.firestore.FieldValue;
+ const app=admin.initializeApp({projectId},projectId),db=app.firestore();
+ const {FieldValue:fv}=require('firebase-admin/firestore');
  const leaseId=randomUUID(),scope={...cfg,tenantId,leaseId,provider:'mews',enabled:true,syncEnabled:true};
  try{
   await Promise.all([
