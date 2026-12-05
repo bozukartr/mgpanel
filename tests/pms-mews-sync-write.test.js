@@ -175,3 +175,16 @@ test('expired overall scheduler deadline preserves CRM records and releases tena
  assert.equal((await db.collection('pmsSyncLocks').doc('hotel-a').get()).exists,false);
  assert.equal((await db.collection('pmsSyncStatus').doc('hotel-a').get()).data().status,'FAILED');
 });
+
+test('QR identity revision stays stable on routine updates and rotates for changed identity and new stay',async()=>{
+ const r=row();assert.equal(await apply('CHECK_IN',r),'CHECKED_IN');
+ const revision=async()=>(await guest(r).get()).data().qrIdentityRevision;
+ const first=await revision();assert.ok(first);
+ assert.equal(await apply('UPDATE_STAY',{...r,checkOut:'2026-12-15'}),'UPDATED');
+ assert.equal(await revision(),first);
+ assert.equal(await apply('UPDATE_STAY',{...r,birthDate:'1992-02-02'}),'UPDATED');
+ const second=await revision();assert.ok(second);assert.notEqual(second,first);
+ assert.equal(await apply('CHECK_OUT',r),'CHECKED_OUT');
+ assert.equal(await apply('CHECK_IN',row('c1','res2')),'CHECKED_IN');
+ assert.notEqual(await revision(),second);
+});
