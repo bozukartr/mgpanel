@@ -28,6 +28,24 @@ async function previewSync(db,tenantId,cfg,deps){
   if(!Array.isArray(inventory)||!Object.values(cfg.roomMap||{}).every(r=>inventory.includes(r)))throw new Error('Invalid CRM room mapping');
   const snap=await db.collection('stays').where('tenantId','==',tenantId).get();
   const existing=snap.docs.map(d=>({...d.data(),stayId:d.id})).filter(s=>s.provider==='mews'&&s.enterpriseId===cfg.enterpriseId&&s.serviceId===cfg.serviceId).map(s=>({...s,name:s.guestName||s.name}));
+  // QR identity is stored in the guest directory, not duplicated in stay history.
+  // Only read identities belonging to the current hotel's managed guest records.
+  const guestIds=[...new Set(existing.filter(s=>s.status==='in_house').map(s=>s.guestId).filter(id=>typeof id==='string'&&/^mews_[a-f0-9]{64}$/.test(id)))];
+  const identities=new Map();
+  for(let i=0;i<guestIds.length;i+=100){
+    const docs=await db.getAll(...guestIds.slice(i,i+100).map(id=>db.collection('guestDirectory').doc(id)));
+    for(const doc of docs){
+      const g=doc.data();
+      if(g&&g.tenantId===tenantId&&g.provider==='mews'&&g.enterpriseId===cfg.enterpriseId&&g.serviceId===cfg.serviceId)identities.set(doc.id,g);
+    }
+  }
+  for(const stay of existing){
+    const g=identities.get(stay.guestId);
+    if(g&&g.activeStayId===stay.stayId){
+      stay.surname=g.surname||'';
+      stay.birthDate=g.birthDate||'';
+    }
+  }
   // Both remote operations must succeed before any decision can be used.
   const snapshot=await loadStays(cfg,deps);
   const departures=await confirmedDepartures(cfg,deps,existing);
