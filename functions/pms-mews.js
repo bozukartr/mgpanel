@@ -22,7 +22,13 @@ function createMewsClient(cfg, deps) {
   const AccessToken = deps.decrypt(cfg.accessToken);
   if (!ClientToken || !AccessToken) throw new Error('Missing Mews credentials');
   const key=createHash('sha256').update(JSON.stringify([base,AccessToken])).digest('hex');
+  function remaining(){
+    const left=Number.isFinite(deps.deadlineMs)?deps.deadlineMs-Date.now():Infinity;
+    if(left<=0)throw new Error('Mews operation deadline exceeded');
+    return left;
+  }
   async function request(endpoint, payload = {}) {
+    remaining();
     if (!ENDPOINTS.has(endpoint)) throw new Error('Unsupported Mews endpoint');
     const now=Date.now();
     for(const [k,until] of throttled)if(until<=now)throttled.delete(k);
@@ -38,7 +44,7 @@ function createMewsClient(cfg, deps) {
     const url = base + '/' + endpoint;
     await deps.assertSafeUrl(url, 'Mews');
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), deps.timeoutMs || 7000);
+    const timer = setTimeout(() => ctrl.abort(), Math.min(remaining(),deps.timeoutMs || 7000));
     try {
       const response = await deps.fetch(url, {
         method: 'POST', redirect: 'manual', signal: ctrl.signal,
@@ -65,11 +71,12 @@ function createMewsClient(cfg, deps) {
           chunks.push(Buffer.from(value));
         }
       } finally { await reader.cancel().catch(() => {}); }
+      remaining();
       return JSON.parse(Buffer.concat(chunks).toString('utf8'));
     } catch (e) {
       // Never propagate upstream response bodies or credentials.
       if (e.name === 'AbortError') throw new Error('Mews request timed out');
-      if (/^Mews (HTTP \d+|response too large)$/.test(e.message)) throw e;
+      if (/^Mews (HTTP \d+|response too large|operation deadline exceeded)$/.test(e.message)) throw e;
       throw new Error('Mews request failed');
     } finally { clearTimeout(timer); }
   }
