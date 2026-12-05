@@ -2457,9 +2457,10 @@
                     : `<div class="go-titem-eta">${esc(etaLabelText(ie, 'guest.eta.item'))}</div>`);
             const editable = (it.status || 'pending') === 'pending' || it.status === 'confirmed';
             const canAct = !o.shared && !DEMO && !cancelled && editable;
-            const editing = canAct && trackEditItemId === it.id;
+            const canNote = !o.shared && !DEMO && !finished && it.status === 'in_progress';
+            const editing = (canAct || canNote) && trackEditItemId === it.id;
             const editHtml = editing ? `<div class="go-titem-edit">
-                    ${lineMax(it) > 1 ? `<div class="go-titem-edit-qty"><span>${esc(t('guest.item.quantity'))}</span><div class="go-step"><button id="goTEDec" aria-label="${esc(t('guest.item.decrease'))}">${icon('minus', 17, 2.4)}</button><b id="goTEQty">${trackEditQty}</b><button id="goTEInc" aria-label="${esc(t('guest.item.increase'))}">${icon('plus', 17, 2.4)}</button></div></div>` : ''}
+                    ${canAct && lineMax(it) > 1 ? `<div class="go-titem-edit-qty"><span>${esc(t('guest.item.quantity'))}</span><div class="go-step"><button id="goTEDec" aria-label="${esc(t('guest.item.decrease'))}">${icon('minus', 17, 2.4)}</button><b id="goTEQty">${trackEditQty}</b><button id="goTEInc" aria-label="${esc(t('guest.item.increase'))}">${icon('plus', 17, 2.4)}</button></div></div>` : ''}
                     <div class="go-fld"><label for="goTENote">${esc(t('guest.item.noteTitle'))}</label><input type="text" id="goTENote" maxlength="160" value="${esc(it.note || '')}"></div>
                     <div class="go-titem-edit-acts"><button class="go-btn" id="goTECancel">${esc(t('common.dismiss'))}</button><button class="go-cta" id="goTESave">${esc(t('common.save'))}</button></div>
                 </div>` : '';
@@ -2471,6 +2472,7 @@
                     ${itemEtaHtml}
                     ${it.status === 'cancelled' && it.cancelReason ? `<div class="go-titem-cancel-reason">${esc(it.cancelReason)}</div>` : ''}
                     ${canAct && !editing ? `<div class="go-titem-acts"><button class="go-titem-act" data-item-edit="${esc(it.id)}">${esc(t('common.edit'))}</button><button class="go-titem-act danger" data-item-cancel="${esc(it.id)}">${esc(t('guest.track.cancelItem'))}</button></div>` : ''}
+                    ${canNote && !editing ? `<div class="go-titem-acts"><button class="go-titem-act" data-item-edit="${esc(it.id)}">${esc(t('guest.item.noteTitle'))}</button></div>` : ''}
                     ${editHtml}
                 </div>
             </div>`;
@@ -2513,7 +2515,9 @@
         const note = ($('goTENote') && $('goTENote').value || '').slice(0, 160);
         const btn = $('goTESave'); if (btn) { btn.disabled = true; btn.textContent = t('common.saving'); }
         try {
-            const res = await fns.httpsCallable('updateGuestOrderItem')({ orderId, itemId, patch: { qty: trackEditQty, note } });
+            const item = (currentTracked()?.items || []).find(x => x.id === itemId);
+            const patch = item?.status === 'in_progress' ? { note } : { qty: trackEditQty, note };
+            const res = await fns.httpsCallable('updateGuestOrderItem')({ orderId, itemId, patch });
             if (!res || !res.data || !res.data.ok) throw new Error('fail');
             trackEditItemId = null; toast(t('guest.track.itemUpdated')); renderTracking();
         } catch (e) {
