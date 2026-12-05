@@ -563,6 +563,7 @@
     // gösteriyor, sonra 5'er dk kayarak sürekli gecikiyormuş gibi görünüyordu.
     function scheduledAt(baseMs, it) {
         if (!it) return 0;
+        if (Number(it.scheduledAtMs) > 0) return Number(it.scheduledAtMs);
         if (it.transferDate && it.transferTime) {
             const d = new Date(String(it.transferDate).slice(0, 10) + 'T' + String(it.transferTime).slice(0, 5) + ':00').getTime();
             return isFinite(d) ? d : 0;
@@ -1596,6 +1597,7 @@
                     <button type="button" data-when="later" class="${sheetWhen === 'later' ? 'active' : ''}" aria-pressed="${sheetWhen === 'later'}">${esc(t('guest.item.whenLater'))}</button>
                 </div>
                 <div class="go-timefld" id="goShTimeWrap" ${sheetWhen === 'later' ? '' : 'hidden'}>
+                    ${field('goShPreferredDate', t('guest.transfer.date'), `<input type="date" id="goShPreferredDate" min="${new Date(Date.now()+10800000).toISOString().slice(0,10)}" value="${esc(line?.preferredDate || new Date(Date.now()+10800000).toISOString().slice(0,10))}">`)}
                     <input type="time" class="go-input" id="goShTime" aria-label="${esc(t('guest.item.whenLater'))}" value="${esc(line ? line.preferredTime || '' : '')}">
                 </div>
             </div>`;
@@ -1737,11 +1739,14 @@
         const note = ($('goShNote') && $('goShNote').value || '').slice(0, 160);
         // Transfer kalemlerinde preferredTime kullanılmaz (transferDate/Time).
         // Normal kalemde saat yalnızca "Saat seç" işaretliyse alınır.
-        let time = '';
+        let time = '', preferredDate = '';
         if (isConcierge) time = ($('goShTime') && $('goShTime').value || '').slice(0, 10);
         else if (!isTransfer && sheetWhen === 'later') {
             time = ($('goShTime') && $('goShTime').value || '').slice(0, 10);
             if (!time) { toast(t('guest.item.pickTime'), true); return; }
+            preferredDate = $('goShPreferredDate')?.value || '';
+            if (!preferredDate) { toast(t('guest.transfer.needDate'), true); return; }
+            if (!(Date.parse(preferredDate+'T'+time+':00+03:00') > Date.now())) { toast(t('guest.item.pickTime'), true); return; }
         }
         if (!selectBasket(item)) return;
         let line = cart.find(l => l.catalogId === item.id);
@@ -1755,7 +1760,7 @@
             cart.push(line);
         }
         line.qty = Math.min(lineMax(line), Math.max(1, sheetQty));
-        line.note = note; line.preferredTime = time; line.option = sheetOption || '';
+        line.note = note; line.preferredTime = time; line.preferredDate = preferredDate; line.option = sheetOption || '';
         // Seçilen bileşenler adetleriyle, KATALOG sırasıyla saklanır.
         line.modifiers = modifiersOf(item)
             .map(m => ({ m: m, q: selQty(sheetModifiers, m.name) }))
@@ -1866,7 +1871,7 @@
         });
         if (l.transferFrom || l.transferTo) det.push((l.transferFrom || '?') + ' → ' + (l.transferTo || '?'));
         if (l.transferDate || l.transferTime) det.push([l.transferDate ? String(l.transferDate).split('-').reverse().join('.') : '', l.transferTime].filter(Boolean).join(' '));
-        else if (l.preferredTime) det.push(t('guest.cart.at', { time: l.preferredTime }));
+        else if (l.preferredTime) det.push([l.preferredDate?.split('-').reverse().join('.'), t('guest.cart.at', { time: l.preferredTime })].filter(Boolean).join(' '));
         if (l.note) det.push('“' + l.note + '”');
         return det;
     }
@@ -2014,7 +2019,7 @@
             catalogId: l.catalogId || '', name: String(l.name || '').slice(0, 120), category: String(l.category || '').slice(0, 60),
             icon: String(l.icon || '🛎️').slice(0, 8), department: department(l).slice(0, 60),
             price: priceOf(l), qty: Math.min(lineMax(l), Math.max(1, l.qty || 1)),
-            note: String(l.note || '').slice(0, 160), preferredTime: String(l.preferredTime || '').slice(0, 10),
+            note: String(l.note || '').slice(0, 160), preferredTime: String(l.preferredTime || '').slice(0, 10), preferredDate: String(l.preferredDate || '').slice(0, 10),
             option: String(l.option || '').slice(0, 60),
             // Süre ve tek-adet sınırı price ile AYNI gerekçeyle damgalanır:
             // takip ekranı EDT'yi ve adet kontrolünün görünüp görünmeyeceğini
@@ -2444,7 +2449,7 @@
             const transferWhen = (it.transferDate || it.transferTime)
                 ? [it.transferDate ? String(it.transferDate).split('-').reverse().join('.') : '', it.transferTime].filter(Boolean).join(' ') : '';
             const bits = [it.option || '', it.qty > 1 ? t('guest.track.qty', { n: it.qty }) : '', transferMeta, transferWhen,
-                (!transferWhen && it.preferredTime) ? t('guest.cart.at', { time: it.preferredTime }) : '', it.note ? '“' + it.note + '”' : ''];
+                (!transferWhen && it.preferredTime) ? [it.preferredDate?.split('-').reverse().join('.'), t('guest.cart.at', { time: it.preferredTime })].filter(Boolean).join(' ') : '', it.note ? '“' + it.note + '”' : ''];
             if (Array.isArray(it.modifiers) && it.modifiers.length) bits.push(it.modifiers.map(m => modLabel(normalizeModifier(m), Number(m.qty) || 1)).join(', '));
             if (showP && Number(it.price) > 0) bits.push(money(Number(it.price) * (it.qty || 1)));
             const metaTxt = bits.filter(Boolean).join(' · ');
