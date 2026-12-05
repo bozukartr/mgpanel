@@ -875,12 +875,12 @@ exports.pmsMewsScheduledSync = require('firebase-functions/v2/scheduler').onSche
   const hotels = snap.docs.filter(d=>d.data().provider==='mews'&&d.data().enabled===true);
   const deps = {fetch:(url,init)=>fetch(url,init),assertSafeUrl:assertSafeOutboundUrl,decrypt:pmsDecrypt,throttleStore:require('./pms-mews-throttle').createThrottleStore(db)};
   const {runTenant}=require('./pms-mews-sync-runner');
-  // Bound parallel requests to avoid simultaneous bursts against Mews.
-  const started=Date.now();
-  for(let i=0;i<hotels.length;i+=3){
-    if(Date.now()-started>300000)break;
-    await Promise.allSettled(hotels.slice(i,i+3).map(d=>runTenant(db,admin.firestore.FieldValue,d.id,deps)));
-  }
+  const {scheduleHotels}=require('./pms-mews-scheduler');
+  await scheduleHotels(hotels.map(d=>d.id),async id=>{
+    const status=(await db.collection('pmsSyncStatus').doc(id).get()).data();
+    return status?.finishedAt?.toMillis()||0;
+  },(id,deadlineMs)=>runTenant(db,admin.firestore.FieldValue,id,{...deps,deadlineMs}),
+  {deadlineMs:Date.now()+300000,batchSize:3});
 });
 
 // Release gate: keep all automatic guest writes disabled until integration tests pass.
