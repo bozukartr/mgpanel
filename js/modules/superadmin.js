@@ -778,6 +778,7 @@
     // arama) — bu adaptör hiçbir zaman PMS'e yazmaz.
     const PMS_PRESETS = {
         mock: { provider: 'mock', authType: 'apikey', hint: '' },
+        mews: { provider: 'mews', authType: 'apikey', hint: 'Mews Connector API — yalnızca okuma. Önce test otelinde doğrulayın.' },
         generic: { provider: 'generic', authType: 'apikey', hint: '' },
         generic_oauth2: {
             provider: 'generic', authType: 'oauth2',
@@ -794,12 +795,14 @@
         }
     };
     function pmsPresetIdFor(c) {
+        if (c.provider === 'mews') return 'mews';
         if (c.presetId && PMS_PRESETS[c.presetId]) return c.presetId;
         if (!c.provider || c.provider === 'mock') return 'mock';
         return c.authType === 'oauth2' ? 'generic_oauth2' : 'generic';
     }
     function applyPmsPreset(presetId) {
         const p = PMS_PRESETS[presetId] || PMS_PRESETS.generic;
+        $('pmsMewsFields').style.display = p.provider === 'mews' ? 'block' : 'none';
         $('pmsGenericFields').style.display = p.provider === 'generic' ? 'block' : 'none';
         $('pmsApiKeyFields').style.display = (p.provider === 'generic' && p.authType !== 'oauth2') ? 'block' : 'none';
         $('pmsOAuth2Fields').style.display = (p.provider === 'generic' && p.authType === 'oauth2') ? 'block' : 'none';
@@ -809,6 +812,10 @@
     }
 
     let currentPmsTenant = null;
+    let testedMewsFingerprint = null;
+    let pmsModalGeneration = 0;
+    function mewsFingerprint(cfg) { return JSON.stringify(cfg); }
+    function clearMewsSecrets() { ['pmsMewsClient','pmsMewsAccess'].forEach(id => pmsSetField(id,'')); }
     let currentPmsLastTest = null;        // savePms()'in enabled=true'yu güvenli şekilde kaydedip kaydedemeyeceğini belirlemek için
     let pmsHasExistingOAuthSecret = false; // client secret alanı boş bırakılsa da zaten kayıtlı bir secret var mı
     function pmsSetField(id, v) { const e = $(id); if (e) e.value = v || ''; }
@@ -823,6 +830,12 @@
     async function openPmsModal(id) {
         const t = tenants.find(x => x.id === id); if (!t) return;
         currentPmsTenant = id;
+        const generation = ++pmsModalGeneration;
+        testedMewsFingerprint = null;
+        clearMewsSecrets();
+        $('pmsMewsEnv').value = 'demo';
+        ['pmsMewsEnterprise','pmsMewsService','pmsMewsTimezone','pmsMewsRooms'].forEach(k=>pmsSetField(k,''));
+        ['pmsMewsClient','pmsMewsAccess'].forEach(k=>$(k).placeholder='');
         $('pmsHotel').textContent = (t.name || id) + ' · ' + id;
         $('pmsErr').textContent = ''; $('pmsTestOut').innerHTML = ''; $('pmsLastTest').textContent = '';
         // Defaults
@@ -837,10 +850,19 @@
         pmsHasExistingOAuthSecret = false;
         try {
             const snap = await db.collection('pmsConfig').doc(id).get();
+            if (generation !== pmsModalGeneration) return;
             if (snap.exists) {
                 const c = snap.data();
                 $('pmsEnabledChk').checked = !!c.enabled;
                 $('pmsProvider').value = pmsPresetIdFor(c);
+                if (c.provider === 'mews') {
+                    $('pmsMewsEnv').value = c.baseUrl === 'https://api.mews.com/api/connector/v1' ? 'production' : 'demo';
+                    pmsSetField('pmsMewsEnterprise',c.enterpriseId); pmsSetField('pmsMewsService',c.serviceId);
+                    pmsSetField('pmsMewsTimezone',c.timeZone);
+                    pmsSetField('pmsMewsRooms',Object.entries(c.roomMap || {}).map(([id,room])=>id+' = '+room).join('\n'));
+                    $('pmsMewsClient').placeholder = c.clientToken ? '•••••••• (kayıtlı)' : '';
+                    $('pmsMewsAccess').placeholder = c.accessToken ? '•••••••• (kayıtlı)' : '';
+                }
                 pmsSetField('pmsBaseUrl', c.baseUrl); pmsSetField('pmsSearchPath', c.searchPath);
                 pmsSetField('pmsRoomSearchPath', c.roomSearchPath);
                 pmsSetField('pmsResultsPath', c.resultsPath);
@@ -903,6 +925,21 @@
     function readPmsConfig() {
         const presetId = $('pmsProvider').value;
         const preset = PMS_PRESETS[presetId] || PMS_PRESETS.generic;
+        if (preset.provider === 'mews') {
+            const entries = [], ids = new Set(), rooms = new Set();
+            const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+            for (const line of $('pmsMewsRooms').value.split(/\r?\n/)) {
+                if (!line.trim()) continue;
+                const parts = line.split('=').map(x=>x.trim());
+                if (parts.length !== 2 || !uuid.test(parts[0]) || !parts[1] || parts[1].length > 20 || ids.has(parts[0].toLowerCase()) || rooms.has(parts[1])) throw new Error('Oda eşleştirmesi geçersiz veya mükerrer. Her satır: Resource ID = oda numarası');
+                const id = parts[0].toLowerCase(); ids.add(id); rooms.add(parts[1]); entries.push([id,parts[1]]);
+            }
+            return {enabled:$('pmsEnabledChk').checked,presetId,provider:'mews',authType:'apikey',
+                baseUrl: $('pmsMewsEnv').value === 'production' ? 'https://api.mews.com/api/connector/v1' : 'https://api.mews-demo.com/api/connector/v1',
+                clientToken:$('pmsMewsClient').value.trim(),accessToken:$('pmsMewsAccess').value.trim(),
+                enterpriseId:$('pmsMewsEnterprise').value.trim().toLowerCase(),serviceId:$('pmsMewsService').value.trim().toLowerCase(),
+                timeZone:$('pmsMewsTimezone').value.trim(),roomMap:Object.fromEntries(entries)};
+        }
         const eh = {};
         const k1 = $('pmsExtraHeader1Key').value.trim(), v1 = $('pmsExtraHeader1Val').value.trim();
         const k2 = $('pmsExtraHeader2Key').value.trim(), v2 = $('pmsExtraHeader2Val').value.trim();
@@ -988,7 +1025,11 @@
         const nowShim = { toDate: () => new Date() };
         try {
             const call = firebase.app().functions('us-central1').httpsCallable('pmsTestConfig');
-            const res = await call({ config: readPmsConfig(), query: q, tenantId: currentPmsTenant });
+            const cfg = readPmsConfig(), tenant = currentPmsTenant, generation = pmsModalGeneration;
+            testedMewsFingerprint = null;
+            const res = await call({ config: cfg, query: q, tenantId: tenant });
+            if (generation !== pmsModalGeneration) return;
+            if (cfg.provider === 'mews' && res.data.source === 'mews' && res.data.results.length > 0) testedMewsFingerprint = mewsFingerprint(cfg);
             renderPmsResults(res.data);
             currentPmsLastTest = { ok: true, count: res.data.results.length, at: nowShim };
             renderPmsLastTest(currentPmsLastTest);
@@ -999,8 +1040,11 @@
         } finally { btn.disabled = false; btn.textContent = 'Bağlantıyı Test Et'; }
     }
     async function savePms() {
-        const cfg = readPmsConfig();
         const err = $('pmsErr'); err.textContent = '';
+        let cfg;
+        try { cfg = readPmsConfig(); } catch(e) { err.textContent = e.message; return; }
+        if (cfg.enabled && cfg.provider === 'mews' && testedMewsFingerprint !== mewsFingerprint(cfg)) return err.textContent = 'Mews etkinleştirilmeden önce mevcut ayarlarla eşleşen misafir içeren başarılı test gerekli.';
+        if (cfg.enabled && cfg.provider === 'mews' && $('pmsMewsEnv').value === 'demo' && !confirm('Mews demo verileri gerçek misafir değildir. Yalnızca test otelinde etkinleştirin. Devam edilsin mi?')) return;
         if (cfg.enabled && cfg.provider === 'generic' && !cfg.baseUrl) {
             return err.textContent = 'API adresi (Base URL) gerekli.';
         }
@@ -1034,6 +1078,7 @@
             // pmsSaveConfig), client hiçbir zaman ham secret'ı tekrar okumaz.
             const call = firebase.app().functions('us-central1').httpsCallable('pmsSaveConfig');
             await call({ tenantId: currentPmsTenant, config: cfg });
+            clearMewsSecrets(); testedMewsFingerprint = null;
             $('pmsModal').classList.remove('show');
             toast('PMS ayarları kaydedildi');
         } catch (e) {
