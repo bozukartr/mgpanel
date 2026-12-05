@@ -6,11 +6,13 @@ const {loadStays}=require('../functions/pms-mews-lookup');
 const {planSync}=require('../functions/pms-mews-sync-plan');
 const {assertSafeOutboundUrl}=require('../functions/pms-ssrf-guard');
 const dns=require('node:dns').promises;
+let stage='credentials';
 async function main(){
  const clientToken=process.env.MEWS_CLIENT_TOKEN,accessToken=process.env.MEWS_ACCESS_TOKEN;
  if(!clientToken||!accessToken)throw Error('MEWS_CLIENT_TOKEN and MEWS_ACCESS_TOKEN are required');
  const cfg={baseUrl:'https://api.mews-demo.com/api/connector/v1',clientToken,accessToken};
  const deps={fetch:globalThis.fetch,decrypt:x=>x,assertSafeUrl:(url,label)=>assertSafeOutboundUrl(url,label,async host=>(await dns.lookup(host,{all:true})).map(x=>x.address))};
+ stage='enterprise-and-services';
  const first=await discover(cfg,deps);
  console.log(JSON.stringify({step:'discovery',services:first.services.length,timezone:first.enterprise.timeZone}));
  if(!first.services.length)throw Error('No active bookable service');
@@ -21,15 +23,23 @@ async function main(){
  }
  const serviceId=selected||first.services[0].id;
  const scoped={...cfg,enterpriseId:first.enterprise.id,timeZone:first.enterprise.timeZone,serviceId};
+ stage='room-discovery';
  const found=await discover(scoped,deps);
  if(!found.rooms.length)throw Error('No active accommodation resources');
  // Synthetic room identifiers avoid accidental name collisions. Not a real CRM mapping.
  const roomMap=Object.fromEntries(found.rooms.map((r,i)=>[r.id,'demo-room-'+(i+1)]));
+ stage='reservation-loading';
  const snapshot=await loadStays({...scoped,roomMap},deps);
+ stage='sync-planning';
  const plan=planSync({tenantId:'demo-smoke-only',enterpriseId:scoped.enterpriseId,serviceId,stays:snapshot.stays});
  const counts={};for(const x of [...snapshot.issues,...plan.issues])counts[x.code]=(counts[x.code]||0)+1;
  console.log(JSON.stringify({step:'preview',rooms:found.rooms.length,stays:snapshot.stays.length,guests:snapshot.stays.reduce((n,s)=>n+s.guests.length,0),multiGuestStays:snapshot.stays.filter(s=>s.guests.length>1).length,plannedCheckIns:plan.actions.filter(a=>a.type==='CHECK_IN').length,issues:counts}));
  if(!snapshot.stays.length||!plan.actions.length)throw Error('No usable active reservation; smoke coverage incomplete');
  console.log('PASS: demo discovery, mapping and read-only plan; no database writes');
 }
-main().catch(()=>{console.error('Demo smoke test failed. Check demo credentials, selected service, API availability and preceding step counts.');process.exitCode=1;});
+main().catch(err=>{
+ const message=String(err?.message||'');
+ const allowed=/^(Mews HTTP \d+|Mews request timed out|Mews request failed|Mews response too large|Invalid Mews collection|Invalid Mews cursor|Mews pagination limit exceeded|Mews enterprise mismatch|Mews hotel or timezone mismatch|Invalid Mews service|No active bookable service|Select MEWS_SERVICE_ID explicitly|No active accommodation resources|No usable active reservation; smoke coverage incomplete)$/;
+ console.error(JSON.stringify({stage,error:allowed.test(message)?message:'Unexpected error (details suppressed)'}));
+ process.exitCode=1;
+});
