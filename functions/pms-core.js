@@ -283,6 +283,7 @@ async function runLookup(cfg, query, deps, opts) {
     const results = mockGuests().filter((g) => g.name.toLocaleLowerCase('tr-TR').includes(ql) || g.room.includes(q)).slice(0, 8);
     return { enabled: true, results, source: 'mock' };
   }
+  if (provider === 'mews') return require('./pms-mews-lookup').lookup(cfg, q, deps, opts);
   if (provider !== 'generic') return { enabled: true, results: [] };
   if (!cfg.baseUrl) throw new PmsError('failed-precondition', 'PMS Base URL tanımlı değil.');
 
