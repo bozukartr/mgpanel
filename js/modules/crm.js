@@ -21,10 +21,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const loggedUsername = localStorage.getItem('hotelUsername') || 'Admin';
     const loggedRole = (localStorage.getItem('hotelRole') || '').toLowerCase();
     let canManageRooms = false;
+    let canCompleteMewsIdentity = false;
     let isAdminUser = loggedRole === 'admin' || loggedUsername.toLowerCase() === 'admin';
     if (userNameDisplay) userNameDisplay.textContent = loggedUsername;
 
     auth.onAuthStateChanged(async (user) => {
+        canCompleteMewsIdentity = false;
         if (!user) { window.location.href = 'login'; return; }
         // Confirm admin from Firestore (source of truth) and reveal the Admin link.
         try {
@@ -34,6 +36,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (data.role) localStorage.setItem('hotelRole', data.role);
                 const role = (data.role || '').toLowerCase();
                 canManageRooms = role === 'admin' || role === 'manager';
+                canCompleteMewsIdentity = data.role === 'admin' && data.tenantId === TENANT_ID && data.disabled !== true && data.active !== false;
                 const uname = (data.username || '').toLowerCase();
                 if (role === 'admin' || uname === 'admin') isAdminUser = true;
             }
@@ -196,11 +199,67 @@ document.addEventListener('DOMContentLoaded', () => {
         return Number.isFinite(date.getTime()) ? date.toLocaleDateString('tr-TR', { day: 'numeric', month: 'short' }) : iso;
     };
     const isMewsManaged = guest => !!guest && (guest.provider === 'mews' || String(guest.id || '').startsWith('mews_'));
+    const missingMewsIdentity = guest => guest?.provider === 'mews' && (!guest.surname || !guest.birthDate);
+    const canCompleteIdentity = guest => canCompleteMewsIdentity && guest?.tenantId === TENANT_ID && guest.status === 'in_house' && /^mews_[a-f0-9]{64}$/.test(guest.id) && /^mews_[a-f0-9]{64}$/.test(guest.activeStayId || '') && missingMewsIdentity(guest);
     const missingInfo = guest => !CrmRooms.roomOf(guest) || !guest.checkIn || !guest.checkOut || !hasBirthDate(guest);
     const avatar = guest => {
         const parts = String(guest.name || '?').trim().split(/\s+/);
         const initials = parts[0].slice(0, 1) + (parts.length > 1 ? parts.at(-1).slice(0, 1) : '');
         return `<span class="person-avatar" aria-hidden="true">${esc(initials.toLocaleUpperCase('tr-TR'))}</span>`;
+    };
+
+    let identityTarget = null;
+    let identitySaving = false;
+    const identityDialog = byId('mewsIdentityDialog');
+    function openIdentityDialog(guest) {
+        if (!canCompleteIdentity(guest) || identitySaving) return;
+        identityTarget = {guestId:guest.id,stayId:guest.activeStayId};
+        byId('mewsIdentityGuest').textContent = guest.name || '';
+        const surname = byId('mewsIdentitySurname'), birth = byId('mewsIdentityBirth');
+        surname.value = guest.surname || ''; surname.disabled = !!guest.surname; surname.required = !surname.disabled;
+        birth.value = guest.birthDate || ''; birth.disabled = !!guest.birthDate; birth.required = !birth.disabled;
+        birth.max = today();
+        byId('mewsIdentityConfirmed').checked = false;
+        byId('mewsIdentityError').textContent = '';
+        identityDialog.showModal();
+    }
+    byId('guestDetail').addEventListener('click', event => {
+        if (event.target.closest('#openMewsIdentity')) openIdentityDialog(guestDirectory.find(g=>g.id===currentGuestId));
+    });
+    byId('mewsIdentityCancel').onclick = () => { if (!identitySaving) identityDialog.close(); };
+    identityDialog.addEventListener('cancel', event => { if(identitySaving) event.preventDefault(); });
+    identityDialog.addEventListener('close', () => {
+        identityTarget=null;
+        byId('mewsIdentityForm').reset();
+        byId('mewsIdentityGuest').textContent='';
+        byId('mewsIdentityError').textContent='';
+    });
+    byId('mewsIdentityForm').onsubmit = async event => {
+        event.preventDefault();
+        if (identitySaving || !identityTarget) return;
+        const g=guestDirectory.find(g=>g.id===identityTarget.guestId);
+        if (!canCompleteIdentity(g) || g.activeStayId!==identityTarget.stayId) {
+            byId('mewsIdentityError').textContent='Konaklama değişti. Pencereyi yeniden açın.';return;
+        }
+        const surname=byId('mewsIdentitySurname'), birth=byId('mewsIdentityBirth');
+        const payload={...identityTarget,confirmed:byId('mewsIdentityConfirmed').checked};
+        if(!surname.disabled)payload.surname=surname.value.trim();
+        if(!birth.disabled)payload.birthDate=birth.value;
+        identitySaving=true;
+        byId('mewsIdentitySave').disabled=true;
+        byId('mewsIdentityCancel').disabled=true;
+        byId('mewsIdentityError').textContent='';
+        try{
+            await firebase.app().functions('us-central1').httpsCallable('pmsCompleteMewsIdentity')(payload);
+            identityDialog.close();
+            showToast('Kimlik bilgileri kaydedildi.');
+        }catch(error){
+            byId('mewsIdentityError').textContent=error.code==='functions/failed-precondition'?'Kayıt değişti. Pencereyi yeniden açın.':error.code==='functions/permission-denied'?'Bu işlem için yönetici yetkisi gerekli.':'Kimlik bilgileri kaydedilemedi. Bilgileri kontrol edin.';
+        }finally{
+            identitySaving=false;
+            byId('mewsIdentitySave').disabled=false;
+            byId('mewsIdentityCancel').disabled=false;
+        }
     };
 
     function previewInventory() {
@@ -254,7 +313,7 @@ document.addEventListener('DOMContentLoaded', () => {
         return `<button class="person-row" data-person="${esc(guest.id)}" aria-pressed="${guest.id === currentGuestId}">
             ${avatar(guest)}<span class="person-copy"><strong>${esc(guest.name)}${guest.vip ? ' · VIP' : ''}</strong>
             <small>${esc(subtitle)}</small>
-            ${guest.status === 'in_house' && !hasBirthDate(guest) ? '<small class="room-warning">QR için doğum tarihi eksik</small>' : ''}
+            ${guest.status === 'in_house' && (missingMewsIdentity(guest) || !hasBirthDate(guest)) ? '<small class="room-warning">QR kimlik bilgisi eksik</small>' : ''}
             </span>${crmIc('chevronRight')}</button>`;
     }
 
@@ -447,13 +506,13 @@ document.addEventListener('DOMContentLoaded', () => {
                     <div class="guest-contact">
                         ${facts.map(([key, label]) => `<div><b>${label}</b> ${esc(guest[key])}</div>`).join('')}
                     </div>
-                    ${(!hasBirthDate(guest) && guest.status === 'in_house') ? `<div class="profile-warn">${crmIc('alert')} ${isMewsManaged(guest) ? 'QR girişi için doğum tarihini Mews üzerinden tamamlayın.' : 'QR girişi için Düzenle bölümünden tam doğum tarihini girin.'}</div>` : ''}
+                    ${((missingMewsIdentity(guest) || !hasBirthDate(guest)) && guest.status === 'in_house') ? `<div class="profile-warn">${crmIc('alert')} ${isMewsManaged(guest) ? 'QR girişi için kimlik bilgisi eksik.' : 'QR girişi için Düzenle bölümünden tam doğum tarihini girin.'}</div>` : ''}
                 </div>
                 <!-- Buton hiyerarşisi: tek birincil eylem (Giriş/Çıkış), diğerleri
                      nötr; Sil yıkıcı ama sessiz. Eskiden turuncu/gri/mor/kırmızı
                      dört renkli buton yan yanaydı. -->
                 <div class="profile-actions">
-                    ${isMewsManaged(guest) ? `<div class="profile-warn">${crmIc('link')} Mews PMS tarafından yönetiliyor. Kimlik ve konaklama değişikliklerini Mews üzerinden yapın.</div>` : `
+                    ${isMewsManaged(guest) ? `<div class="profile-warn">${crmIc('link')} Mews PMS tarafından yönetiliyor. Mevcut kimlik ve konaklama bilgilerini Mews üzerinden düzenleyin.</div>${canCompleteIdentity(guest) ? '<button class="crm-act" id="openMewsIdentity" type="button">Kimlik bilgilerini tamamla</button>' : ''}` : `
                     ${guest.status === 'pre_arrival' ? `
                     <button class="crm-act primary" onclick="toggleStatus('${guest.id}', 'in_house')">${crmIc('check')} Giriş Yap</button>
                     ` : `
