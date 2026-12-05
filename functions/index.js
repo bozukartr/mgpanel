@@ -833,6 +833,33 @@ function mewsConfigFields(cfg, existing) {
   return {baseUrl, enterpriseId, serviceId, timeZone, roomMap, ...tokens};
 }
 
+// Discovery returns only hotel metadata, services and resource IDs, never guest data.
+exports.pmsDiscoverMews = onCall({ region: REGION, timeoutSeconds: 120, secrets: [PMS_CRED_ENC_KEY] }, async (request) => {
+  await requireSuperAdmin(request);
+  const {tenantId, config: cfg = {}} = request.data || {};
+  if (typeof tenantId !== 'string' || !tenantId || tenantId.includes('/')) throw new HttpsError('invalid-argument','Otel gerekli.');
+  if (!(await db.collection('tenants').doc(tenantId).get()).exists) throw new HttpsError('not-found','Otel bulunamadı.');
+  if (!(await withinRateLimit('mews_discovery_' + request.auth.uid, 10))) throw new HttpsError('resource-exhausted','Keşif sınırı aşıldı.');
+  const baseUrl = String(cfg.baseUrl || '').trim();
+  if (!['https://api.mews-demo.com/api/connector/v1','https://api.mews.com/api/connector/v1'].includes(baseUrl)) throw new HttpsError('invalid-argument','Mews ortamı geçersiz.');
+  const existing = (await db.collection('pmsConfig').doc(tenantId).get()).data() || {};
+  const same = existing.provider === 'mews' && existing.baseUrl === baseUrl && existing.enterpriseId === cfg.enterpriseId;
+  const effective = {baseUrl,enterpriseId:String(cfg.enterpriseId || ''),serviceId:String(cfg.serviceId || '')};
+  for (const k of ['clientToken','accessToken']) {
+    const v = String(cfg[k] || '').trim();
+    if (v.length > 512) throw new HttpsError('invalid-argument','Token uzunluğu geçersiz.');
+    effective[k] = v ? pmsEncrypt(v) : (same ? existing[k] : '');
+    if (!effective[k]) throw new HttpsError('invalid-argument','Mews token bilgileri gerekli.');
+  }
+  try {
+    return await require('./pms-mews-discovery').discover(effective,{
+      fetch: (url, init) => fetch(url, init), assertSafeUrl: assertSafeOutboundUrl, decrypt:pmsDecrypt
+    });
+  } catch (_) {
+    throw new HttpsError('unavailable','Mews keşfi başarısız. Tokenları, ortamı, otel ve hizmet seçimini kontrol edin.');
+  }
+});
+
 const PMS_MAP_FIELDS = ['name', 'room', 'checkIn', 'checkOut', 'vip', 'phone', 'email', 'birthDate'];
 exports.pmsSaveConfig = onCall({ region: REGION, secrets: [PMS_CRED_ENC_KEY] }, async (request) => {
   if (!request.auth) throw new HttpsError('unauthenticated', 'Giriş gerekli.');
