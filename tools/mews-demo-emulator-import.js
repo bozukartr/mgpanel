@@ -9,6 +9,9 @@ async function verifyDemoImport({cfg,tenantId,snapshot,plan}){
  if(process.env.MEWS_EMULATOR_IMPORT!=='1'||!/^127\.0\.0\.1:\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST||''))throw Error('Local emulator import guard');
  if(cfg.baseUrl!=='https://api.mews-demo.com/api/connector/v1'||tenantId!=='demo-smoke-only')throw Error('Demo scope guard');
  const admin=require('firebase-admin');
+ // Emulator instances can share state across project IDs. Isolate by tenant too.
+ tenantId='demo-smoke-'+randomUUID().slice(0,12);
+ plan=planSync({tenantId,enterpriseId:cfg.enterpriseId,serviceId:cfg.serviceId,stays:snapshot.stays});
  const projectId='demo-mews-import-'+randomUUID().slice(0,8);
  const app=admin.initializeApp({projectId},projectId),db=app.firestore();
  const {FieldValue:fv}=require('firebase-admin/firestore');
@@ -24,7 +27,7 @@ async function verifyDemoImport({cfg,tenantId,snapshot,plan}){
   const actions=plan.actions;
   assert.ok(actions.length>0&&actions.every(a=>a.type==='CHECK_IN'));
   for(const a of actions)assert.equal(await applyAction(db,fv,a,scope),'CHECKED_IN');
-  const [guests,stays]=await Promise.all([db.collection('guestDirectory').get(),db.collection('stays').get()]);
+  const [guests,stays]=await Promise.all([db.collection('guestDirectory').where('tenantId','==',tenantId).get(),db.collection('stays').where('tenantId','==',tenantId).get()]);
   assert.equal(guests.size,actions.length);assert.equal(stays.size,actions.length);
   const guestMap=new Map(guests.docs.map(d=>[d.id,d.data()]));
   const existing=stays.docs.map(d=>{
@@ -36,11 +39,17 @@ async function verifyDemoImport({cfg,tenantId,snapshot,plan}){
   assert.equal(again.actions.length,0);
   const sample=actions[0];
   assert.equal(await applyAction(db,fv,sample,scope),'ALREADY_EXISTS');
-  assert.equal((await db.collection('guestDirectory').get()).size,guests.size);
-  assert.equal((await db.collection('stays').get()).size,stays.size);
+  assert.equal((await db.collection('guestDirectory').where('tenantId','==',tenantId).get()).size,guests.size);
+  assert.equal((await db.collection('stays').where('tenantId','==',tenantId).get()).size,stays.size);
   console.log(JSON.stringify({step:'isolated-import',guests:guests.size,stays:stays.size,repeatActions:again.actions.length,duplicateCheck:'PASS'}));
  }finally{
-  try{const response=await fetch('http://'+process.env.FIRESTORE_EMULATOR_HOST+'/emulator/v1/projects/'+projectId+'/databases/(default)/documents',{method:'DELETE'});assert.ok(response.ok);}
+  try{
+   for(const name of ['guestDirectory','stays']){
+    const docs=await db.collection(name).where('tenantId','==',tenantId).get();
+    for(const doc of docs.docs)await doc.ref.delete();
+   }
+   for(const name of ['tenants','crmRooms','pmsConfig','pmsSyncLocks'])await db.collection(name).doc(tenantId).delete();
+  }
   finally{await app.delete();}
  }
 }
