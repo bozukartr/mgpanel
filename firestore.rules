@@ -543,6 +543,10 @@ service cloud.firestore {
     match /pmsSyncStatus/{tid} {
       allow read, write: if false;
     }
+    // Shared Mews API cooldown is internal server state, never client data.
+    match /pmsMewsThrottle/{tokenHash} {
+      allow read, write: if false;
+    }
 
     // --- OAuth2 access token cache for the PMS adapter (short-lived bearer
     //     tokens). Split out of pmsConfig on purpose: pmsConfig is readable by
