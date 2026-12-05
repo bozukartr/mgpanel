@@ -92,7 +92,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const snap = await tx.get(ref);
             const current = snap.data();
             if (!current || current.status !== 'in_house' || current.activeStayId !== guest.activeStayId) return;
-            if (automatic && (!current.checkOut || current.checkOut >= today())) return;
+            if (automatic && (current.provider === 'mews' || !current.checkOut || current.checkOut >= today())) return;
             if (current.activeStayId) {
                 const stay = db.collection('stays').doc(current.activeStayId);
                 if ((await tx.get(stay)).exists) {
@@ -118,7 +118,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         const day = today();
         for (const guest of guestDirectory) {
-            if (guest.status !== 'in_house' || !guest.checkOut || guest.checkOut >= day || closing.has(guest.id)) continue;
+            if (guest.provider === 'mews' || guest.status !== 'in_house' || !guest.checkOut || guest.checkOut >= day || closing.has(guest.id)) continue;
             closing.add(guest.id);
             checkOut(guest, true).catch(() => showToast('Otomatik çıkış kaydedilemedi.', true))
                 .finally(() => closing.delete(guest.id));
