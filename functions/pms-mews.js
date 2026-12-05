@@ -6,7 +6,7 @@ const BASES = new Set([
   'https://api.mews.com/api/connector/v1'
 ]);
 const ENDPOINTS = new Set(['configuration/get','resources/getAll',
-  'reservations/getAll/2023-06-06','companionships/getAll','customers/getAll','services/getAll']);
+  'reservations/getAll/2023-06-06','companionships/getAll','customers/getAll','services/getAll','resourceCategories/getAll','resourceCategoryAssignments/getAll']);
 
 function createMewsClient(cfg, deps) {
   const base = String(cfg.baseUrl || '').replace(/\/+$/, '');
