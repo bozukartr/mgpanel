@@ -882,13 +882,26 @@
                 <label for="pmsMewsAccess">Access Token</label>
                 <input id="pmsMewsAccess" type="password" autocomplete="new-password" spellcheck="false">
                 <div class="hint">Tokenlar sunucuda şifrelenir. Kayıtlı tokenı korumak için alanı boş bırakın; otel veya ortam değişirse yeniden girin.</div>
+                <button type="button" class="btn-ghost" id="pmsMewsDiscover">Otel ve hizmetleri keşfet</button>
+                <div class="hint" id="pmsMewsDiscoveryStatus" role="status" aria-live="polite"></div>
                 <label for="pmsMewsEnterprise">Enterprise ID</label>
                 <input id="pmsMewsEnterprise" spellcheck="false" autocomplete="off">
+                <label for="pmsMewsServiceSelect">Keşfedilen hizmetler</label>
+                <select id="pmsMewsServiceSelect" class="m-select"><option value="">Önce oteli keşfedin</option></select>
                 <label for="pmsMewsService">Konaklama Service ID</label>
                 <input id="pmsMewsService" spellcheck="false" autocomplete="off">
                 <label for="pmsMewsTimezone">Otel saat dilimi</label>
                 <input id="pmsMewsTimezone" placeholder="Europe/Istanbul" spellcheck="false">
-                <label for="pmsMewsRooms">Oda eşleştirmesi</label>
+                <button type="button" class="btn-ghost" id="pmsMewsLoadRooms">Odaları getir</button>
+                <div id="pmsMewsRoomPanel" style="display:none;">
+                    <div class="field-row" style="flex-wrap:wrap;">
+                        <button type="button" class="btn-ghost" id="pmsMewsSuggest">Numaraya göre öner</button>
+                        <button type="button" class="btn-ghost" id="pmsMewsClear">Seçimleri temizle</button>
+                    </div>
+                    <div id="pmsMewsRoomCount" class="hint" role="status"></div>
+                    <div id="pmsMewsRoomList" style="max-height:320px;overflow:auto;"></div>
+                </div>
+                <label for="pmsMewsRooms">Oda eşleştirmesi (manuel düzenleme)</label>
                 <textarea id="pmsMewsRooms" rows="5" spellcheck="false" placeholder="Mews Resource ID = Hotizy oda numarası"></textarea>
                 <div class="hint">Her satıra bir benzersiz Mews oda kimliği ve Hotizy oda numarası girin. Oda numarasına göre otomatik eşleştirme yapılmaz. Demo verileri yalnızca test otelinde kullanılmalıdır. Otomatik misafir aktarımı henüz etkin değildir.</div>
             </div>
@@ -1034,7 +1047,7 @@
 <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-functions.js" crossorigin="anonymous"></script>
 <script src="js/core/firebase-config.js"></script>
 <script src="js/core/monitor.js"></script>
-<script src="js/modules/superadmin.js?v=20261205mews1"></script>
+<script src="js/modules/superadmin.js?v=20261205mews2"></script>
 <script src="js/utils/modal-guard.js"></script>
 </body>
 </html>
