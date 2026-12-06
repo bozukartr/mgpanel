@@ -11,20 +11,34 @@ async function main(){
  const clientToken=process.env.MEWS_CLIENT_TOKEN,accessToken=process.env.MEWS_ACCESS_TOKEN;
  if(!clientToken||!accessToken)throw Error('MEWS_CLIENT_TOKEN and MEWS_ACCESS_TOKEN are required');
  const cfg={baseUrl:'https://api.mews-demo.com/api/connector/v1',clientToken,accessToken};
- const deps={fetch:globalThis.fetch,decrypt:x=>x,assertSafeUrl:(url,label)=>assertSafeOutboundUrl(url,label,async host=>(await dns.lookup(host,{all:true})).map(x=>x.address))};
+ const deps={fetch:async (url,init)=>{
+   const response=await globalThis.fetch(url,init);
+   if(response.status===429){
+    const header=response.headers.get('Retry-After');
+    console.error(JSON.stringify({step:'rate-limit',retryAfter:header&&(/^\d+$/.test(header)||Number.isFinite(Date.parse(header)))?header:null,automaticRetry:false}));
+   }
+   return response;
+ },decrypt:x=>x,assertSafeUrl:(url,label)=>assertSafeOutboundUrl(url,label,async host=>(await dns.lookup(host,{all:true})).map(x=>x.address))};
  stage='enterprise-and-services';
- const first=await discover(cfg,deps);
- console.log(JSON.stringify({step:'discovery',services:first.services.length,timezone:first.enterprise.timeZone}));
- if(!first.services.length)throw Error('No active bookable service');
  const selected=process.env.MEWS_SERVICE_ID;
- if(!selected&&first.services.length!==1){
-  console.log(JSON.stringify({serviceChoices:first.services}));
-  throw Error('Select MEWS_SERVICE_ID explicitly');
+ let found,serviceId;
+ if(selected){
+  stage='room-discovery';
+  serviceId=selected;
+  found=await discover({...cfg,serviceId},deps);
+ }else{
+  const first=await discover(cfg,deps);
+  if(!first.services.length)throw Error('No active bookable service');
+  if(first.services.length!==1){
+   console.log(JSON.stringify({serviceChoices:first.services}));
+   throw Error('Select MEWS_SERVICE_ID explicitly');
+  }
+  serviceId=first.services[0].id;
+  stage='room-discovery';
+  found=await discover({...cfg,enterpriseId:first.enterprise.id,serviceId},deps);
  }
- const serviceId=selected||first.services[0].id;
- const scoped={...cfg,enterpriseId:first.enterprise.id,timeZone:first.enterprise.timeZone,serviceId};
- stage='room-discovery';
- const found=await discover(scoped,deps);
+ console.log(JSON.stringify({step:'discovery',services:found.services.length,timezone:found.enterprise.timeZone}));
+ const scoped={...cfg,enterpriseId:found.enterprise.id,timeZone:found.enterprise.timeZone,serviceId};
  if(!found.rooms.length)throw Error('No active accommodation resources');
  // Synthetic room identifiers avoid accidental name collisions. Not a real CRM mapping.
  const roomMap=Object.fromEntries(found.rooms.map((r,i)=>[r.id,'demo-room-'+(i+1)]));
